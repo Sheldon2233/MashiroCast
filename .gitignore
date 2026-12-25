@@ -1,0 +1,17 @@
+build/
+dist/
+private/
+*.p12
+*.idsig
+.stitch/
+*.jks
+*.keystore
+*.pfx
+*.key
+*.pem
+*.log
+.env
+.env.*
+local.properties
+__pycache__/
+docs/android-landscape.png

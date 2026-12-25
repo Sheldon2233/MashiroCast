@@ -1,0 +1,127 @@
+package cn.mashiro.cast;
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.security.cert.CertificateException;
+import java.util.*;
+import javax.net.ssl.*;
+import android.content.SharedPreferences;
+import android.util.Base64;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+final class Link {
+    static final int PORT=42751;
+    static boolean usbPresent(){
+        try(Socket probe=new Socket()){
+            probe.connect(new InetSocketAddress("127.0.0.1",PORT+1),160);return true;
+        }catch(IOException e){return false;}
+    }
+    static String hex(byte[] a){
+        StringBuilder out=new StringBuilder();
+        for(byte b:a)out.append(String.format(Locale.ROOT,"%02X",b&255));
+        return out.toString();
+    }
+    static String hash(byte[] b)throws GeneralSecurityException{return hex(MessageDigest.getInstance("SHA-256").digest(b));}
+    static boolean local(String ip){
+        try{return ip.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")&&InetAddress.getByName(ip).isSiteLocalAddress();}
+        catch(Exception e){return false;}
+    }
+    static class Peer {
+        final String ip,name;String pin;
+        boolean cable(){return "127.0.0.1".equals(ip);}
+        Peer(String ip,String name,String pin){this.ip=ip;this.name=name;this.pin=pin;}
+    }
+    static Peer discover(String manual,String preferred)throws Exception{
+        List<Peer> found=scan(manual,preferred);
+        return found.isEmpty()?null:found.get(0);
+    }
+    static List<Peer> scan(String manual,String preferred)throws Exception{
+        Map<String,Peer> found=new LinkedHashMap<>();
+        try(DatagramSocket s=new DatagramSocket()){
+            s.setBroadcast(true);
+            Set<InetAddress> hosts=new HashSet<>();
+            if(local(manual))hosts.add(InetAddress.getByName(manual));
+            else{
+                hosts.add(InetAddress.getByName("255.255.255.255"));
+                for(NetworkInterface n:Collections.list(NetworkInterface.getNetworkInterfaces()))
+                    if(n.isUp())for(InterfaceAddress a:n.getInterfaceAddresses())
+                        if(a.getBroadcast()!=null&&a.getAddress().isSiteLocalAddress())hosts.add(a.getBroadcast());
+            }
+            byte[] q="MASHIRO/1".getBytes(UTF_8);
+            for(InetAddress host:hosts)try{s.send(new DatagramPacket(q,q.length,host,PORT));}catch(IOException ignored){}
+            long end=android.os.SystemClock.elapsedRealtime()+1200;
+
+            while(android.os.SystemClock.elapsedRealtime()<end){
+                DatagramPacket p=new DatagramPacket(new byte[512],512);
+                s.setSoTimeout(300);
+                try{s.receive(p);}catch(SocketTimeoutException e){continue;}
+                if(!p.getAddress().isSiteLocalAddress()||p.getPort()!=PORT)continue;
+                String[] v=new String(p.getData(),0,p.getLength(),UTF_8).split("\t");
+                if(v.length!=3||!v[0].equals("MC1")||!v[2].matches("[A-F0-9]{64}"))continue;
+                Peer peer=new Peer(p.getAddress().getHostAddress(),v[1],v[2]);
+                if(preferred!=null){
+                    if(preferred.isEmpty()||preferred.equals(peer.pin))return Collections.singletonList(peer);
+                }else if(found.size()<64&&!peer.name.isEmpty()&&peer.name.length()<=80&&!peer.name.matches(".*\\p{C}.*"))
+                    found.put(peer.pin,peer);
+            }
+            return new ArrayList<>(found.values());
+        }
+    }
+    // Only a certificate matching the selected SHA-256 pin can receive that peer's credential.
+    static class Session implements Closeable{
+        final SSLSocket socket;
+        final BufferedReader in;
+        final BufferedWriter out;
+        final String prefix,code,computer;
+        Session(Peer peer,String device,SharedPreferences prefs)throws Exception{
+            SSLContext ctx=SSLContext.getInstance("TLS");
+            ctx.init(null,new TrustManager[]{new X509TrustManager(){
+                public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+                public void checkClientTrusted(X509Certificate[] chain,String a)throws CertificateException{throw new CertificateException();}
+                public void checkServerTrusted(X509Certificate[] chain,String a)throws CertificateException{
+                    try{
+                        if(chain.length==0)throw new CertificateException();
+                        String fingerprint=hash(chain[0].getEncoded());
+                        if(peer.cable()&&peer.pin.isEmpty())peer.pin=fingerprint;
+                        if(!peer.pin.equals(fingerprint))throw new CertificateException();
+                        chain[0].checkValidity();
+                    }catch(GeneralSecurityException e){throw new CertificateException(e);}
+                }
+            }},new SecureRandom());
+            socket=(SSLSocket)ctx.getSocketFactory().createSocket();
+            try{
+                socket.setEnabledProtocols(new String[]{"TLSv1.2"});
+                socket.setTcpNoDelay(true);socket.setSoTimeout(4500);
+                socket.connect(new InetSocketAddress(peer.ip,peer.cable()?PORT+1:PORT),peer.cable()?600:1800);
+                socket.startHandshake();
+                in=new BufferedReader(new InputStreamReader(socket.getInputStream(),UTF_8));
+                out=new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(),UTF_8));
+                String hello=read();
+                if(!hello.startsWith("MC1\t"))throw new IOException();
+                computer=hello.substring(4);
+                String key="key."+peer.pin;
+                String token=prefs.getString(key,null);
+                if(token==null){
+                    byte[] random=new byte[32];new SecureRandom().nextBytes(random);token=hex(random);
+                    prefs.edit().putString(key,token).commit();
+                }
+                prefix=token+"\t"+Base64.encodeToString(device.getBytes(UTF_8),Base64.NO_WRAP)+"\t";
+                code=hash((peer.pin+token).getBytes(UTF_8)).substring(0,8);
+            }catch(Exception e){socket.close();throw e;}
+        }
+        String read()throws IOException{
+            StringBuilder b=new StringBuilder();
+            while(b.length()<1024){
+                int c=in.read();if(c<0)throw new EOFException();
+                if(c=='\n')return b.toString();if(c!='\r')b.append((char)c);
+            }
+            throw new IOException();
+        }
+        String[] request(String cmd,String value)throws IOException{
+            out.write(prefix+cmd+"\t"+value+"\n");out.flush();
+            return read().split("\t",-1);
+        }
+        public void close()throws IOException{socket.close();}
+    }
+}
