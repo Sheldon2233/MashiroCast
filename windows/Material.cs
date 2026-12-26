@@ -3,6 +3,86 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
+// One clockwise lap follows distance around the perimeter, including the
+// corners. Geometry, GDI handles and the dirty region live for one connection.
+sealed class ConnectionRail : IDisposable {
+    const int Steps=2048, Bands=64, Step=8;
+    readonly PointF[] ring=new PointF[Steps];
+    readonly PointF[] piece=new PointF[Step+1],tail=new PointF[Bands*Step+1],tip=new PointF[20];
+    readonly Pen[] ink=new Pen[Bands];
+    readonly Pen track,halo,glint,bloom;
+    readonly GraphicsPath outline;
+    internal readonly Region Border;
+    internal readonly Size Size;
+    internal readonly float Scale;
+    static Pen Stroke(Color color,float width){
+        return new Pen(color,width){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round};
+    }
+    internal ConnectionRail(Size size,float scale){
+        Size=size;Scale=scale;
+        float d=5*scale;
+        var box=new RectangleF(d,d,size.Width-2*d,size.Height-2*d);
+        outline=M.Round(box,19*scale);
+        Border=new Region(new Rectangle(Point.Empty,size));
+        int side=(int)Math.Ceiling(13*scale);
+        if(size.Width>2*side && size.Height>2*side)
+            Border.Exclude(new Rectangle(side,side,size.Width-2*side,size.Height-2*side));
+        using(var curve=(GraphicsPath)outline.Clone()){
+            curve.Flatten(null,.06f);
+            var path=curve.PathPoints;
+            var along=new double[path.Length+1];
+            for(int j=0;j<path.Length;j++){
+                PointF a=path[j],b=path[(j+1)%path.Length];
+                double x=a.X-b.X,y=a.Y-b.Y;
+                along[j+1]=along[j]+Math.Sqrt(x*x+y*y);
+            }
+            int seg=0;
+            for(int i=0;i<Steps;i++){
+                double at=along[path.Length]*i/Steps;
+                while(seg<path.Length-1&&along[seg+1]<=at)seg++;
+                float t=(float)((at-along[seg])/Math.Max(1e-6,along[seg+1]-along[seg]));
+                PointF a=path[seg],b=path[(seg+1)%path.Length];
+                ring[i]=new PointF(a.X+t*(b.X-a.X),a.Y+t*(b.Y-a.Y));
+            }
+        }
+        track=Stroke(Color.FromArgb(199,179,241),2.7f*scale);
+        halo=Stroke(Color.FromArgb(34,125,64,239),8.6f*scale);
+        bloom=Stroke(Color.FromArgb(45,117,64,229),6.1f*scale);
+        glint=Stroke(Color.FromArgb(235,225,255),1.45f*scale);
+        for(int i=0;i<Bands;i++){
+            double x=(i+1.0)/Bands,t=x*x*(3-2*x);
+            ink[i]=Stroke(Color.FromArgb(199-(int)(93*t),179-(int)(125*t),241-(int)(13*t)),
+                          (float)(2.7+1.8*t)*scale);
+        }
+    }
+    void CopyPoints(PointF[] dest,int start){
+        start&=Steps-1;
+        int first=Math.Min(dest.Length,Steps-start);
+        Array.Copy(ring,start,dest,0,first);
+        if(first<dest.Length)Array.Copy(ring,0,dest,first,dest.Length-first);
+    }
+    internal void Draw(Graphics g,double phase){
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        g.DrawPath(track,outline);
+        int head=(int)Math.Round((phase+.185)*Steps);
+        for(int arm=0;arm<2;arm++,head+=Steps/2){
+            int start=head-Bands*Step;
+            CopyPoints(tail,start);
+            g.DrawLines(halo,tail);g.DrawLines(bloom,tail);
+            for(int i=0;i<Bands;i++){
+                CopyPoints(piece,start+Step*i);
+                g.DrawLines(ink[i],piece);
+            }
+            CopyPoints(tip,head-tip.Length-2);
+            g.DrawLines(glint,tip);
+        }
+    }
+    public void Dispose(){
+        foreach(Pen p in ink)p.Dispose();
+        track.Dispose();halo.Dispose();glint.Dispose();bloom.Dispose();outline.Dispose();Border.Dispose();
+    }
+}
+
 static class M {
     // Use the same anti-aliased rendering for labels, buttons and wheels.
     public static void Draw(Graphics g,string value,Font font,Rectangle bounds,Color color,TextFormatFlags flags){
@@ -10,7 +90,7 @@ static class M {
             format.Alignment=(flags&TextFormatFlags.HorizontalCenter)!=0?StringAlignment.Center:
                 (flags&TextFormatFlags.Right)!=0?StringAlignment.Far:StringAlignment.Near;
             format.LineAlignment=StringAlignment.Center;format.Trimming=StringTrimming.EllipsisCharacter;
-            // SimHei contains small bitmap strikes. Render outlines at the actual display DPI.
+            // Render outlines at the actual display DPI.
             var old=g.SmoothingMode;g.SmoothingMode=SmoothingMode.AntiAlias;
             float pixels=font.Unit==GraphicsUnit.Pixel?font.Size:font.SizeInPoints*g.DpiY/72f;
             using(var outline=new GraphicsPath())
@@ -21,6 +101,7 @@ static class M {
             g.SmoothingMode=old;
         }
     }
+    public static readonly Color Live=Color.FromArgb(32,103,93),LiveBand=Color.FromArgb(212,237,230);
     public static Color Accent=Color.FromArgb(103,80,164), Deep=Color.FromArgb(33,0,93),
         Text=Color.FromArgb(29,27,32),Sub=Color.FromArgb(73,69,79),
         Hero=Color.FromArgb(234,221,255), Surface=Color.FromArgb(254,247,255),
@@ -101,7 +182,7 @@ class Pill:Button {
         var g=e.Graphics;float s=Math.Min(g.DpiX/96f,Height/36f);g.SmoothingMode=SmoothingMode.AntiAlias;
         g.Clear(Parent.BackColor);
         Color bg=BackColor,fg=ForeColor;
-        if(!Enabled){bg=M.Blend(Parent.BackColor,bg,.34f);fg=M.Blend(Parent.BackColor,M.Text,.48f);}
+        if(!Enabled&&!Selected){bg=M.Blend(Parent.BackColor,bg,.34f);fg=M.Blend(Parent.BackColor,M.Text,.48f);}
         else bg=M.Blend(bg,fg,amount*.16f);
         float scale=Segment!=0?1:1-amount*.035f;
         g.TranslateTransform(Width*(1-scale)/2,Height*(1-scale)/2);g.ScaleTransform(scale,scale);
@@ -117,7 +198,7 @@ class Pill:Button {
             }
             g.Restore(state);
             if(Selected){
-                using(var pen=new Pen(M.Deep,1.8f*s)){
+                using(var pen=new Pen(fg,1.8f*s)){
                     float x=Width/2-g.MeasureString(Text,Font).Width/2-14*s,y=Height/2f;
                     pen.StartCap=pen.EndCap=LineCap.Round;
                     g.DrawLines(pen,new[]{new PointF(x,y),new PointF(x+4*s,y+4*s),new PointF(x+12*s,y-4*s)});
@@ -130,6 +211,7 @@ class Pill:Button {
     }
 }
 class Slider:CheckBox {
+    public bool Live;
     readonly Timer motion=new Timer{Interval=15};
     float pos,from;
     int start;
@@ -150,8 +232,8 @@ class Slider:CheckBox {
         var g=e.Graphics;float s=Math.Min(g.DpiX/96f,Height/36f);g.SmoothingMode=SmoothingMode.AntiAlias;
         g.Clear(Parent.BackColor);
         float x=Width-53*s,y=Height/2f-16*s;
-        M.Fill(g,M.Blend(M.Outline,M.Accent,pos),x,y,52*s,32*s,16*s);
-        M.Fill(g,M.Blend(Color.FromArgb(230,224,233),M.Accent,pos),x+2*s,y+2*s,48*s,28*s,14*s);
+        M.Fill(g,M.Blend(M.Outline,(Live?M.Live:M.Accent),pos),x,y,52*s,32*s,16*s);
+        M.Fill(g,M.Blend(Color.FromArgb(230,224,233),(Live?M.Live:M.Accent),pos),x+2*s,y+2*s,48*s,28*s,14*s);
         float radius=(8+4*pos)*s;
         using(var b=new SolidBrush(M.Blend(M.Outline,Color.White,pos)))
             g.FillEllipse(b,x+(16+20*pos)*s-radius,y+16*s-radius,radius*2,radius*2);
@@ -161,6 +243,7 @@ class Slider:CheckBox {
 }
 
 class QualityBar:Control {
+    public bool Live;
     readonly Timer motion=new Timer{Interval=15};
     readonly string[] labels={"低","中","高","超高","极致"};
     float pos,from;
@@ -199,15 +282,15 @@ class QualityBar:Control {
         float s=Height/62f,x=Width*.085f,step=Width*.83f/4,y=Height*.69f;
         float thumb=x+pos*step;
         if(thumb+6*s<x+4*step)M.Fill(g,Color.FromArgb(208,188,255),thumb+6*s,y-8*s,x+4*step-thumb+2*s,16*s,8*s);
-        if(thumb-6*s>x)M.Fill(g,M.Accent,x-8*s,y-8*s,thumb-x+2*s,16*s,8*s);
+        if(thumb-6*s>x)M.Fill(g,(Live?M.Live:M.Accent),x-8*s,y-8*s,thumb-x+2*s,16*s,8*s);
         for(int i=0;i<5;i++){
             float center=x+step*i;
-            if(Math.Abs(center-thumb)>6*s)using(var b=new SolidBrush(i<pos?M.Hero:M.Accent))g.FillEllipse(b,center-1.8f*s,y-1.8f*s,3.6f*s,3.6f*s);
+            if(Math.Abs(center-thumb)>6*s)using(var b=new SolidBrush(i<pos?M.Hero:(Live?M.Live:M.Accent)))g.FillEllipse(b,center-1.8f*s,y-1.8f*s,3.6f*s,3.6f*s);
             var area=new Rectangle((int)(center-step/2),0,(int)step,(int)(Height*.36));
-            M.Draw(g,labels[i],Font,area,i==index?M.Accent:M.Sub,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            M.Draw(g,labels[i],Font,area,i==index?(Live?M.Live:M.Accent):M.Sub,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
         }
         float w=Capture?1:2;
-        M.Fill(g,M.Accent,thumb-w*s,y-18*s,2*w*s,36*s,w*s);
+        M.Fill(g,(Live?M.Live:M.Accent),thumb-w*s,y-18*s,2*w*s,36*s,w*s);
         if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,ClientRectangle);
     }
 }
@@ -223,7 +306,9 @@ sealed class OptionWheel:Control {
     float position,origin,downPosition;
     int target,started,downY,accum;
     bool dragging,pressed,hover;
+    public bool Live;
     public int Value {get{return target;}}
+    internal bool Moving {get{return motion.Enabled;}}
     float Pitch {get{return Height*.27f;}}
     float Center {get{return Height*.596f;}}
     public OptionWheel(string name,string[] labels,Action<int> onChange,bool cyclic){
@@ -241,7 +326,13 @@ sealed class OptionWheel:Control {
     public void Sync(int index){
         if(target==index&&Text.Length!=0)return;
         motion.Stop();pressed=false;if(Capture)Capture=false;
-        position=target=index;Text=items[index];accum=0;Invalidate();
+        bool animate=Text.Length!=0&&IsHandleCreated&&Visible;
+        target=index;Text=items[index];accum=0;
+        if(animate){
+            if(loop)position+=(float)Math.Round((target-position)/items.Length)*items.Length;
+            origin=position;started=Environment.TickCount;motion.Start();
+        }else position=index;
+        Invalidate();
     }
     void Set(int index){
         int next=loop?Wrap(index):Math.Max(0,Math.Min(items.Length-1,index));
@@ -259,7 +350,7 @@ sealed class OptionWheel:Control {
         e.Handled=true;
     }
     public void ScrollBy(int delta){
-        if(pressed)return;
+        if(pressed||Live)return;
         accum+=delta;int steps=accum/120;accum%=120;
         if(steps!=0)Set(target-steps);
     }
@@ -302,8 +393,8 @@ sealed class OptionWheel:Control {
         using(var font=new Font(Font.FontFamily,14*s,FontStyle.Bold,GraphicsUnit.Pixel))
             M.Draw(g,caption,font,new Rectangle(0,0,Width,(int)(19*s)),hover?M.Accent:M.Sub,flags);
         bool active=hover||pressed||(Focused&&ShowFocusCues);
-        M.Fill(g,active?Color.FromArgb(220,205,252):M.Tonal,0,y-h/2,Width,h,0.5f);
-        using(var pen=new Pen(active?M.Accent:Color.FromArgb(178,155,217),Math.Max(1,s))){
+        M.Fill(g,Live?M.LiveBand:active?Color.FromArgb(220,205,252):M.Tonal,0,y-h/2,Width,h,0.5f);
+        using(var pen=new Pen(Live?Color.FromArgb(119,174,162):active?M.Accent:Color.FromArgb(178,155,217),Math.Max(1,s))){
             g.DrawLine(pen,0,y-h*.5f,Width,y-h*.5f);
             g.DrawLine(pen,0,y+h*.5f,Width,y+h*.5f);
         }
@@ -313,7 +404,7 @@ sealed class OptionWheel:Control {
             if(!loop&&(i<0||i>=items.Length))continue;
             float distance=Math.Abs(i-position);if(distance>1.65f)continue;
             float strength=Math.Max(0,1-distance);
-            var fg=M.Blend(M.Deep,BackColor,Math.Min(1,.46f*distance));
+            var fg=M.Blend(Live?M.Live:M.Deep,BackColor,Math.Min(1,.46f*distance));
             var box=new Rectangle(0,(int)(y+(i-position-.5f)*h),Width,(int)h);
             using(var font=new Font(Font.FontFamily,(13.6f+strength*4.1f)*s,distance<.5f?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
                 M.Draw(g,items[Wrap(i)],font,box,fg,flags|TextFormatFlags.PreserveGraphicsClipping);

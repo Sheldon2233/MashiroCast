@@ -7,6 +7,27 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32;
 
+// Parse only the local player's status records. Confirmed, requested and
+// unavailable are distinct, and an unsuitable GPU never triggers codec retries.
+sealed class RtxStatus {
+    public string Detail {get;private set;}
+    public string Failure {get;private set;}
+    public bool Rejected {get{return Failure!=null;}}
+    public bool Read(string line){
+        if(line==null||!line.Contains("MC_RTX state="))return false;
+        var m=Regex.Match(line,@"^(?:INFO: )?MC_RTX state=(-[12]|[012]) arch=(\d+) code=(-?\d+) calls=(\d+)$");
+        if(!m.Success)return false;
+        switch(m.Groups[1].Value){
+            case "-1":Failure="投屏窗口未使用 NVIDIA 独显，请在 Windows 图形设置中将两个播放器设为高性能";break;
+            case "-2":Failure="投屏需要 RTX 30 系列或更新的 NVIDIA 显卡，请检查驱动和图形设置";break;
+            case "1":Detail=" · NVIDIA 低延迟已开启";break;
+            case "2":Detail=" · NVIDIA 低延迟待确认";break;
+            default:Detail=" · NVIDIA 低延迟未开启";break;
+        }
+        return true;
+    }
+}
+
 // Request the high-performance GPU just for the bundled player, preserving any existing user choice.
 sealed class GpuPreference : IDisposable {
     const string Key=@"Software\Microsoft\DirectX\UserGpuPreferences", High="GpuPreference=2;";
@@ -85,7 +106,8 @@ partial class Receiver {
                         cableSerial=list.Contains(Mapping)?serial:"";
                     }
                 }catch(Exception){cableSerial="";}
-                for(int i=0;i<30&&!quit;i++)Thread.Sleep(100);
+                // A live session already reports disconnects. Avoid spawning adb every few seconds while casting.
+                for(int i=0;!quit&&(i<35||running);i++)Thread.Sleep(150);
             }
         }finally{
             if(installed!="")try{
@@ -105,20 +127,67 @@ partial class Receiver {
             return SafeSerial(s)&&s!="unknown"?s:"";
         }catch(Exception){return "";}
     }
-    void RetryAdb(int id){
-        if(quit||generation!=id)return;
-        if(retryUntil==0){retryUntil=Now()+60000;reconnectCount=0;}
-        player=null;running=false;busy=true;detail="";
-        status="连接中断，正在重连…";
+    bool suspended,desktopLocked;
+    internal bool DesktopBlocked {get{return suspended||desktopLocked;}}
+    internal void DesktopState(bool power,bool blocked){
+        lock(this){
+            if(quit)return;
+            if(power)suspended=blocked;else desktopLocked=blocked;
+            if(DesktopBlocked){
+                if(running||busy||sessionSettings!=null)Stop();
+                status="电脑已锁定或休眠";
+            }else if(status=="电脑已锁定或休眠"){
+                status="电脑已恢复，请点击连接";
+            }
+            NotifySession();
+        }
+    }
+    // A power transition must invalidate queued launch work just like Cancel.
+    // A fresh control-channel reply is needed after a phone lock, even if
+    // the original USB tunnel and a remembered IP both still work.
+    string wakeChallenge="";
+    internal bool AwaitingUnlock { get {return wakeChallenge!="";} }
+    void ClearRetry(){retryUntil=0;wakeChallenge="";}
+    bool RetryExpired(){
+        if(retryUntil==0||Now()<retryUntil)return false;
+        ExpireAdb();return true;
+    }
+    void ExpireAdb(){
+        Stop();status="重连超时，请重新连接";NotifySession();
+    }
+    void RetryAdb(int id,bool locked=false){
+        if(quit||DesktopBlocked||generation!=id||RetryExpired())return;
+        if(retryUntil==0){
+            retryUntil=Now()+60000;reconnectCount=0;
+            long deadline=retryUntil;
+            // Bound even a hung device lookup, player startup or a sleeping phone.
+            Task.Delay(60000).ContinueWith(t=>{lock(this){
+                if(!quit&&deadline==retryUntil)ExpireAdb();
+            }});
+        }
+        player=null;running=false;busy=true;detail=streamSize=streamFormat=audioNotice="";
+        if(identity==""){
+            Stop();status="无法核对原手机，请重新连接";return;
+        }
+        if(locked){
+            wakeChallenge=Guid.NewGuid().ToString("N");
+            status="已暂停，解锁手机后恢复";
+            NotifySession();return;
+        }
+        status="连接中断，正在重连…";NotifySession();
         int wait=DelayFor(reconnectCount++);
         Task.Delay(wait).ContinueWith(t=>{
             lock(this){
-                if(quit||generation!=id)return;
-                if(Now()>=retryUntil){Stop();status="重连超时，请重新连接";return;}
-                if(!Online&&identity==""){RetryAdb(id);return;}
+                if(quit||generation!=id||AwaitingUnlock||RetryExpired())return;
                 busy=false;Cast(true);
             }
         });
+    }
+    string UnlockPhone(string challenge){
+        if(!AwaitingUnlock||wakeChallenge!=challenge||DesktopBlocked||quit||!busy||RetryExpired())return "STOP";
+        wakeChallenge="";busy=false;status="手机已解锁，正在恢复…";
+        Cast(true);
+        return "OK";
     }
     bool resuming;
     long shareDeadline;
@@ -128,8 +197,9 @@ partial class Receiver {
         int key=++generation;
         long remaining=shareDeadline-Now();
         if(remaining<=0){Stop();status="共享重连超时";return;}
-        recent.Clear();resuming=true;request=nonce;running=false;busy=true;detail="";
-        status="等待手机恢复共享…";
+        recent.Clear();resuming=true;request=shareNonce=nonce;running=false;busy=true;
+        detail=streamSize=streamFormat=soundStats=audioNotice=fallbackNotice="";
+        status="等待手机恢复共享…";NotifySession();
         Task.Delay((int)remaining).ContinueWith(t=>{lock(this){
             if(key==generation&&resuming){Stop();status="共享重连超时，请重新连接";}
         }});

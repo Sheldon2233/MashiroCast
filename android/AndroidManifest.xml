@@ -1,5 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.mashiro.cast" android:versionCode="15" android:versionName="0.14.0">
- <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36"/>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.mashiro.cast" android:versionCode="28" android:versionName="0.28.0">
+ <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -7,7 +7,11 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
  <application android:allowBackup="false" android:label="MashiroCast" android:icon="@drawable/icon" android:theme="@style/CastTheme">
+  <service android:name=".CastStatus" android:exported="false" android:foregroundServiceType="connectedDevice"/>
   <service android:name=".Projection" android:exported="false" android:foregroundServiceType="mediaProjection"/>
   <activity android:configChanges="screenSize|smallestScreenSize|orientation|screenLayout" android:name=".Main" android:exported="true" android:launchMode="singleTop">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>

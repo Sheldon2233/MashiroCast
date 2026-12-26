@@ -6,10 +6,29 @@ public final class RatePolicy {
     private int target, healthy, strikes;
     public final int safetyFloor;
     private double signal = Double.NaN;
+    private int late;
+    private long lastCut;
+
+    // React before the next one-second radio sample. Sparse, repeated still
+    // images have old PTS and must not by themselves destroy picture quality.
+    private long lastFrame;
+    public boolean noteDelay(long ageUs,int receiverPressure,long nowNs){
+        if(lastFrame==0||nowNs-lastFrame>120000000L)late=0;
+        lastFrame=nowNs;
+        if(ageUs>=44000&&ageUs<2000000)late=Math.min(6,late+1);
+        else late=Math.max(0,late-1);
+        if(receiverPressure<1&&late<3)return false;
+        if(lastCut>0&&nowNs-lastCut<350000000L)return false;
+        boolean hard=receiverPressure>=2||late>=5;
+        int limit=hard||target<floor?safetyFloor:floor;
+        int next=Math.max(limit,(int)((long)target*(hard?70:85)/100/100000*100000));
+        if(next>=target)return false;
+        lastCut=nowNs;target=next;healthy=0;return true;
+    }
 
     public RatePolicy(int ceiling) {
         cap = ceiling;
-        floor = Math.min(cap, cap <= 8000000 ? 4000000 : cap <= 20000000 ? 8000000 : cap <= 40000000 ? 14000000 : 32000000);
+        floor = Math.min(cap, cap <= 8000000 ? 4000000 : cap <= 20000000 ? 8000000 : cap <= 40000000 ? 14000000 : cap <= 50000000 ? 18000000 : 32000000);
         safetyFloor=Math.min(floor,cap<=8000000?2000000:cap<=20000000?4000000:8000000);
         target = Math.max(floor, cap * 7 / 10);
     }
@@ -28,9 +47,9 @@ public final class RatePolicy {
             budget = (int)Math.min(budget, txMbps * 200000L);
         }
         budget = Math.max(floor, budget);
-        boolean pressure = blockedMs >= 150 || peakMs >= 85 || pacedMs > 40 || sentBps > cap * 1.03;
+        boolean pressure = blockedMs >= 150 || peakMs >= 50 || pacedMs > 40 || sentBps > cap * 1.03;
         // RSSI alone never breaks the quality floor. Persistent sender stalls can.
-        boolean stalled=blockedMs>=240||peakMs>=110;
+        boolean stalled=blockedMs>=240||peakMs>=75;
         strikes=stalled?Math.min(4,strikes+1):Math.max(0,strikes-1);
         if (pressure) {
             healthy = 0;
@@ -57,6 +76,14 @@ public final class RatePolicy {
         private final long rate, burst;
         private long next;
         public Pacer(int cap) { rate = cap; burst = 120000000L; }
+        // Let the current access unit leave immediately if the bucket was
+        // solvent. Carry its cost forward, including an unusually large IDR.
+        // Sustained traffic is bounded by the cap plus credit and one unit.
+        public long live(long nowNs,int bytes){
+            long debt=Math.max(0,next-nowNs);
+            reserve(nowNs,bytes);
+            return debt;
+        }
         public long reserve(long nowNs, int bytes) {
             next = Math.max(next, nowNs - burst) + (bytes * 8000000000L + rate - 1) / rate;
             return Math.max(0L, next - nowNs);

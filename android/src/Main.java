@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class Main extends Activity {
     static final String[] LEVEL={"720,30,8,h264,1,0,0,0","720,60,20,h264,1,0,0,0","1080,60,20,h264,1,0,0,0",
         "1440,60,100,auto,1,0,0,0","0,60,100,auto,1,0,0,0"};
-    static final String[][] OPTIONS={"0 720 1080 1440".split(" "),"30 45 60 90 120".split(" "),"8 20 100".split(" "),"h264 h265 av1 auto".split(" ")};
+    static final String[][] OPTIONS={"0 720 1080 1440".split(" "),"30 45 60 90 120".split(" "),"8 20 50 100".split(" "),"h264 h265 av1 auto".split(" ")};
     static final int NAVY=0xff1d1b20,TEAL=0xff6750a4,MIST=0xffeaddff,INK=0xff49454f,BG=0xfffef7ff,SHEET=0xfff3edf7;
     SharedPreferences prefs;
     String myName,edit,saved;
@@ -23,7 +23,27 @@ public class Main extends Activity {
     final String[] drafts=new String[2];
     final Button[] profiles=new Button[2];
     int profile;
-    String following="";
+    static final int LIVE=0xff20675d;
+    private String sessionValue;
+    private int sessionLane;
+    private boolean editNext;
+    private Button undo,save;
+    private TextView section;
+    private CastPanel panel;
+    private boolean showingSession(){return sessionValue!=null&&!editNext;}
+    private void follow(String[] reply){
+        boolean busy=reply!=null&&(reply[2].equals("STARTING")||reply[2].equals("RETRY")||reply[2].startsWith("ASK-"));
+        panel.connecting(busy&&!Link.waiting(reply));
+        int lane=profile;
+        String next=null;
+        if(reply!=null&&reply.length==10&&(busy||reply[2].equals("LIVE"))&&valid(reply[8])&&valid(reply[9])){
+            lane=reply[5].equals("SHARE")?0:reply[5].equals("AUTO")?profile:1;
+            next=reply[8+lane];
+        }
+        if(Objects.equals(next,sessionValue)&&lane==sessionLane)return;
+        if(next==null||sessionValue==null)editNext=false;
+        sessionLane=lane;sessionValue=next;render();
+    }
     volatile long boundsKey;
     static String withoutSwitch(String value){
         String[] a=value.split(",");a[5]="0";return String.join(",",a);
@@ -64,11 +84,9 @@ public class Main extends Activity {
     static final String[] SPEAKERS={"仅手机","双端播放","仅电脑"};
     String audioDraft;
     private static final String AUDIO_ASKED="audioPermissionAsked";
-    private static final int AUDIO_REQUEST=41;
-    private boolean requestingAudio;
+    private static final int STARTUP_PERMISSIONS=41;
+    private boolean requestingPermissions;
     private TextView soundHint;
-    private LinearLayout soundFallback;
-    private Button fallbackPhone,fallbackBoth;
     private boolean canCaptureSound(){
         return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
@@ -77,8 +95,8 @@ public class Main extends Activity {
     }
     private void refreshSoundHint(){
         boolean missing="1".equals(sound())&&!canCaptureSound();
-        soundHint.setVisibility(missing||"2".equals(sound())?View.VISIBLE:View.GONE);
-        soundHint.setText(missing?"系统共享时仅手机出声 · 去开启录音权限":"仅电脑播放需已授权的 USB 或无线 ADB");
+        soundHint.setVisibility(!showingSession()&&(missing||"2".equals(sound()))?View.VISIBLE:View.GONE);
+        soundHint.setText(missing?"系统共享时仅手机出声 · 去开启录音权限":"仅电脑需已授权 ADB，系统共享时手机仍会出声");
         soundHint.setTextColor(missing?TEAL:INK);
         soundHint.setOnClickListener(missing?v->openPermissions():null);
         soundHint.setClickable(missing);
@@ -91,9 +109,9 @@ public class Main extends Activity {
     }
     String lastSound;
     void renderSound(){
-        lastSound=sound();
+        lastSound=showingSession()?sessionValue.split(",")[4]:sound();
         refreshSoundHint();
-        fields[4].sync(Integer.parseInt(sound()));
+        fields[4].sync(Integer.parseInt(lastSound));
     }
     static final String[] WINDOWS_MODES={"窗口化","全屏","全屏窗口化"};
     // Capture on the UI thread. Neither the control worker nor a later sync can mutate this pair.
@@ -126,7 +144,7 @@ public class Main extends Activity {
     Space space(LinearLayout p,int h){Space gap=new Space(this);p.addView(gap,new LinearLayout.LayoutParams(-1,dp(h)));return gap;}
     TextView text(LinearLayout p,String value,int size,int color,boolean bold){
         TextView v=new TextView(this);v.setText(value);v.setTextColor(color);v.setTextSize(size);
-        if(bold)v.setTypeface(Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD));
+        v.setTypeface(getResources().getFont(R.font.rounded),bold?Typeface.BOLD:Typeface.NORMAL);
         v.setPadding(0,dp(3),0,dp(3));p.addView(v);return v;
     }
     void style(Button b,boolean main){
@@ -134,7 +152,7 @@ public class Main extends Activity {
     }
     static final android.view.animation.Interpolator EASE=new android.view.animation.PathInterpolator(.2f,0,.05f,1);
     class PressButton extends Button {
-        PressButton(){super(Main.this);}
+        PressButton(){super(Main.this);setTypeface(getResources().getFont(R.font.rounded),Typeface.BOLD);}
         @Override public void setPressed(boolean on){
             boolean change=isPressed()!=on;super.setPressed(on);
             if(change&&isLaidOut()){
@@ -150,7 +168,7 @@ public class Main extends Activity {
         float pos;
         int goal=-1;
         Quality(){
-            super(Main.this);p.setTypeface(Typeface.SANS_SERIF);setMax(4);setPadding(dp(23),0,dp(23),0);setBackground(null);
+            super(Main.this);p.setTypeface(getResources().getFont(R.font.rounded));setMax(4);setPadding(dp(23),0,dp(23),0);setBackground(null);
             setOnSeekBarChangeListener(new OnSeekBarChangeListener(){
                 public void onStartTrackingTouch(SeekBar s){}
                 public void onStopTrackingTouch(SeekBar s){}
@@ -169,21 +187,22 @@ public class Main extends Activity {
             motion.addUpdateListener(a->{pos=(float)a.getAnimatedValue();invalidate();});motion.start();
         }
         @Override protected void onDraw(Canvas c){
+            int accent=showingSession()?LIVE:TEAL;
             float left=getPaddingLeft(),step=(getWidth()-2*left)/4f,y=dp(44),x=left+pos*step;
-            p.setColor(0xffd0bcff);
+            p.setColor(showingSession()?0xffbcdfd7:0xffd0bcff);
             float gap=dp(6),r=dp(8);
             if(x+gap<left+step*4)c.drawRoundRect(x+gap,y-r,left+step*4+r,y+r,r,r,p);
-            p.setColor(TEAL);
+            p.setColor(accent);
             if(x-gap>left)c.drawRoundRect(left-r,y-r,x-gap,y+r,r,r,p);
             p.setTextAlign(Paint.Align.CENTER);p.setTextSize(dp(14));
             for(int i=0;i<5;i++){
                 float center=left+step*i;
-                p.setColor(i==getProgress()?TEAL:INK);p.setFakeBoldText(i==getProgress());
+                p.setColor(i==getProgress()?accent:INK);p.setFakeBoldText(i==getProgress());
                 c.drawText(names[i],center,dp(17),p);
-                if(Math.abs(x-center)>gap){p.setColor(i<pos?MIST:TEAL);c.drawCircle(center,y,dp(2),p);}
+                if(Math.abs(x-center)>gap){p.setColor(i<pos?MIST:accent);c.drawCircle(center,y,dp(2),p);}
             }
             
-            p.setColor(TEAL);float radius=dp(isPressed()?1:2);
+            p.setColor(accent);float radius=dp(isPressed()?1:2);
             c.drawRoundRect(x-radius,y-dp(19),x+radius,y+dp(19),radius,radius,p);
         }
         @Override protected void onDetachedFromWindow(){if(motion!=null)motion.end();super.onDetachedFromWindow();}
@@ -274,7 +293,7 @@ public class Main extends Activity {
         drafts[0]=drafts[1]=null;edit=saved;audioDraft=null;asking=warned="";quick=false;render();startWorker();
     }
     void settingsMenu(){
-        String[] items={"无线调试 · 开发者选项","指定电脑 IP","声音权限 · 系统设置","忘记已配对的电脑"};
+        String[] items={"无线调试 · 开发者选项","指定电脑 IP","声音与通知权限","忘记已配对的电脑"};
         if(tile!=null)items=new String[]{items[0],items[1],items[2],"添加到控制中心",items[3]};
         choose("连接设置",items,-1,"优先使用已授权的 USB，其次是无线 ADB，最后是系统共享。",which->{
             if(which==0)settings();else if(which==1)manual();else if(which==2)openPermissions();else if(which==3&&tile!=null)tile.performClick();else confirmForget();
@@ -285,7 +304,7 @@ public class Main extends Activity {
         new AlertDialog.Builder(this).setTitle("忘记电脑？").setMessage("保留串流设置。下次配对前，请同时在电脑上忘记手机。").setPositiveButton("忘记",(d,w)->{
             if(!canSwitch())return;
             String key=prefs.getString("pin","");
-            prefs.edit().remove("key."+key).remove("pc."+key).remove("host."+key)
+            prefs.edit().remove("key."+key).remove("pc."+key).remove("host."+key).remove("port."+key)
                 .remove(OUT[0]).remove(OUT[1]).remove(OUT[0]+"."+key).remove(OUT[1]+"."+key)
                 .putString(KEYS[1],withoutSwitch(prefs.getString(KEYS[1],LEVEL[4]))).apply();
             selectComputer("","","");
@@ -297,10 +316,121 @@ public class Main extends Activity {
         if(comma>0&&!value.startsWith("720,")&&!value.startsWith("1080,")&&!value.startsWith("1440,"))next="0"+value.substring(comma);
         String[] a=next.split(",",-1);
         if(a.length==8&&a[2].matches("4|8|12|16|20|25|30|40|50|60|80|100")){
-            int old=Integer.parseInt(a[2]);a[2]=old<20?"8":old<100?"20":"100";
+            int old=Integer.parseInt(a[2]);a[2]=old<20?"8":old<50?"20":old<100?"50":"100";
             next=String.join(",",a);
         }
         return valid(next)?next:LEVEL[1];
+    }
+    // Keep one fixed panel. Measure the actual text (including permission and
+    // fallback hints) before fitting, so no control can end up below the inset.
+    final class CastPanel extends FrameLayout {
+        int minimum;
+        final Paint glow=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path ring=new Path(),section=new Path();
+        final PathMeasure perimeter=new PathMeasure();
+        final RectF border=new RectF();
+        static final int BANDS=64;
+        final int[] shades=new int[BANDS];
+        final float[] weights=new float[BANDS];
+        android.animation.ValueAnimator pulse;
+        boolean waiting,lit;
+        float length,unit;
+        void connecting(boolean active){
+            waiting=active;
+            boolean visible=active&&isShown()&&getWindowVisibility()==View.VISIBLE;
+            if(lit!=visible){lit=visible;invalidate();}
+            if(!visible||!android.animation.ValueAnimator.areAnimatorsEnabled()){
+                if(pulse!=null){pulse.cancel();pulse=null;invalidate();}
+                return;
+            }
+            if(pulse!=null)return;
+            pulse=android.animation.ValueAnimator.ofFloat(0f,1f);
+            pulse.setDuration(3200);
+            pulse.setInterpolator(new android.view.animation.LinearInterpolator());
+            pulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            pulse.addUpdateListener(a->invalidate());pulse.start();
+        }
+        @Override protected void onWindowVisibilityChanged(int visibility){
+            super.onWindowVisibilityChanged(visibility);connecting(waiting);
+        }
+        @Override protected void onDetachedFromWindow(){connecting(false);super.onDetachedFromWindow();}
+        void geometry(){
+            float d=getResources().getDisplayMetrics().density;
+            float left=getPaddingLeft()+5*d,top=getPaddingTop()+5*d;
+            float right=getWidth()-getPaddingRight()-5*d,bottom=getHeight()-getPaddingBottom()-5*d;
+            if(d==unit&&left==border.left&&top==border.top&&right==border.right&&bottom==border.bottom)return;
+            unit=d;
+            border.set(left,top,right,bottom);
+            length=0;
+            if(border.isEmpty())return;
+            ring.rewind();
+            ring.addRoundRect(border,22*d,22*d,Path.Direction.CW);
+            perimeter.setPath(ring,true);
+            length=perimeter.getLength();
+            glow.setStyle(Paint.Style.STROKE);
+            glow.setStrokeCap(Paint.Cap.ROUND);
+            glow.setStrokeJoin(Paint.Join.ROUND);
+            for(int i=0;i<BANDS;i++){
+                float x=(i+1f)/BANDS,t=x*x*(3-2*x);
+                shades[i]=Color.rgb(199-(int)(93*t),179-(int)(125*t),241-(int)(13*t));
+                weights[i]=(2.7f+1.8f*t)*d;
+            }
+        }
+        void segment(float start,float distance){
+            section.rewind();
+            if(start<0)start+=length;
+            if(start>=length)start-=length;
+            perimeter.getSegment(start,Math.min(length,start+distance),section,true);
+            if(start+distance>length)perimeter.getSegment(0,start+distance-length,section,true);
+        }
+        void stroke(Canvas c,Path path,int color,float width){
+            glow.setColor(color);glow.setStrokeWidth(width);c.drawPath(path,glow);
+        }
+        @Override protected void dispatchDraw(Canvas canvas){
+            super.dispatchDraw(canvas);
+            if(!lit)return;
+            geometry();
+            if(length<=0)return;
+            stroke(canvas,ring,0xffc7b3f1,2.7f*unit);
+            float phase=pulse==null?0:pulse.getAnimatedFraction();
+            float trail=length*.25f,step=trail/BANDS;
+            for(int arm=0;arm<2;arm++){
+                float head=((phase+.185f+.5f*arm)%1f)*length;
+                segment(head-trail,trail);
+                stroke(canvas,section,0x227d40ef,8.6f*unit);
+                stroke(canvas,section,0x2d7540e5,6.1f*unit);
+                for(int i=0;i<BANDS;i++){
+                    segment(head-trail+step*i,step);
+                    stroke(canvas,section,shades[i],weights[i]);
+                }
+                segment(head-.011f*length,.009f*length);
+                stroke(canvas,section,0xffebe1ff,1.45f*unit);
+            }
+        }
+        CastPanel(int minWidth){super(Main.this);minimum=dp(minWidth);}
+        @Override protected void onMeasure(int ws,int hs){
+            int width=MeasureSpec.getSize(ws),height=MeasureSpec.getSize(hs);
+            int w=Math.max(1,width-getPaddingLeft()-getPaddingRight());
+            int h=Math.max(1,height-getPaddingTop()-getPaddingBottom());
+            View page=getChildAt(0);
+            int logical=Math.max(w,minimum);
+            page.measure(MeasureSpec.makeMeasureSpec(logical,MeasureSpec.EXACTLY),MeasureSpec.UNSPECIFIED);
+            float scale=Math.min(w/(float)logical,h/(float)Math.max(1,page.getMeasuredHeight()));
+            if(scale<w/(float)logical){
+                // Maintain full-width touch targets when vertical space is scarce.
+                logical=Math.min(Math.round(logical*1.35f),(int)(w/scale));
+                page.measure(MeasureSpec.makeMeasureSpec(logical,MeasureSpec.EXACTLY),MeasureSpec.UNSPECIFIED);
+                scale=Math.min(w/(float)logical,h/(float)Math.max(1,page.getMeasuredHeight()));
+            }
+            page.setPivotX(0);page.setPivotY(0);page.setScaleX(scale);page.setScaleY(scale);
+            setMeasuredDimension(width,height);
+        }
+        @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+            View page=getChildAt(0);
+            int x=getPaddingLeft()+Math.round((getWidth()-getPaddingLeft()-getPaddingRight()-page.getMeasuredWidth()*page.getScaleX())/2);
+            int y=getPaddingTop();
+            page.layout(x,y,x+page.getMeasuredWidth(),y+page.getMeasuredHeight());
+        }
     }
     private Runnable reflow;
     @Override public void onConfigurationChanged(android.content.res.Configuration config){
@@ -311,6 +441,7 @@ public class Main extends Activity {
     private Button tile;
     protected void onCreate(Bundle state){
         super.onCreate(state);
+        registerReceiver(pendingLock,new IntentFilter(Intent.ACTION_SCREEN_OFF),RECEIVER_NOT_EXPORTED);
         prefs=getSharedPreferences("cast",MODE_PRIVATE);
         quick=this instanceof Quick&&!prefs.getString("pin","").isEmpty()&&state==null;
         myName=Settings.Global.getString(getContentResolver(),"device_name");
@@ -327,12 +458,12 @@ public class Main extends Activity {
             migration.putString("pending",prior).putString("pendingAdb",prior);
         }
         migration.apply();
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BG);
-        scroll.setOnApplyWindowInsetsListener((v,in)->{
+        panel=new CastPanel(350);panel.setBackgroundColor(BG);
+        panel.setOnApplyWindowInsetsListener((v,in)->{
             Insets i=in.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             v.setPadding(i.left,i.top,i.right,i.bottom);return in;
         });
-        LinearLayout page=block(null,false);page.setPadding(dp(18),dp(8),dp(18),dp(20));scroll.addView(page);
+        LinearLayout page=block(null,false);page.setPadding(dp(18),dp(8),dp(18),dp(20));panel.addView(page);
         LinearLayout header=block(page,true);mark(header,28,TEAL);
         TextView brand=text(header,"MashiroCast",24,NAVY,true);brand.setPadding(dp(10),0,0,0);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
@@ -346,12 +477,8 @@ public class Main extends Activity {
         identity.addView(screenIcon,dp(46),dp(46));
         LinearLayout target=block(null,false);target.setPadding(dp(14),0,0,0);
         identity.addView(target,new LinearLayout.LayoutParams(0,-2,1));
-        title=text(target,"正在寻找电脑",21,0xff21005d,true);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title=text(target,"正在寻找电脑",21,0xff21005d,true);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info=text(target,"在同一局域网打开电脑端",14,INK,false);
-        soundFallback=block(card,true);soundFallback.setVisibility(View.GONE);
-        fallbackPhone=button(soundFallback,"本次仅手机",false,()->{});
-        fallbackBoth=button(soundFallback,"本次双端播放",false,()->{});
-        for(Button b:new Button[]{fallbackPhone,fallbackBoth})b.setLayoutParams(new LinearLayout.LayoutParams(0,dp(48),1));
         action=button(card,"搜索中…",true,()->{});action.setEnabled(false);
         action.setSingleLine(true);action.setAutoSizeTextTypeUniformWithConfiguration(12,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         space(page,16);
@@ -359,7 +486,7 @@ public class Main extends Activity {
         soundHint.setPadding(dp(5),dp(6),dp(5),dp(6));soundHint.setMinHeight(dp(36));soundHint.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout head=block(page,false);
         LinearLayout tools=block(head,true);
-        TextView section=text(tools,"串流设置",20,NAVY,true);
+        section=text(tools,"串流设置",20,NAVY,true);
         section.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));section.setPadding(dp(5),0,0,0);
         Button computers=button(tools,"切换电脑",false,this::switchComputer);
         computers.setTextSize(15);computers.setLayoutParams(new LinearLayout.LayoutParams(dp(84),dp(48)));
@@ -420,11 +547,15 @@ public class Main extends Activity {
         space(page,10);
         note=text(page,"",14,INK,false);space(page,6);
         LinearLayout buttons=block(page,true);
-        Button undo=button(buttons,"撤销",false,()->{audioDraft=null;edit=saved;render();});
+        undo=button(buttons,"撤销",false,()->{
+            if(editNext){editNext=false;render();return;}
+            audioDraft=null;edit=saved;render();
+        });
         undo.setLayoutParams(new LinearLayout.LayoutParams(dp(94),dp(50)));undo.setTextSize(16);
         undo.setBackground(ripple(0xffe8def8,25));undo.setTextColor(0xff4a4458);
         buttons.addView(new Space(this),dp(12),1);
-        Button save=button(buttons,"保存并同步",true,()->{
+        save=button(buttons,"保存并同步",true,()->{
+            if(showingSession()){editNext=true;render();return;}
             saved=edit=applySound(edit);drafts[profile]=null;
             int other=1-profile;
             String peer=applySound(prefs.getString(KEYS[other],other==0?DEFAULT_SHARE:LEVEL[4]));
@@ -432,7 +563,7 @@ public class Main extends Activity {
             if(prefs.contains(OUT[other]))e.putString(OUT[other],peer);
             e.apply();audioDraft=null;render();wake.release();
         });
-        save.setTextSize(16);save.setTypeface(Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD));
+        save.setTextSize(16);save.setTypeface(Typeface.create(getResources().getFont(R.font.rounded),Typeface.BOLD));
         save.setLayoutParams(new LinearLayout.LayoutParams(0,dp(50),1));
         space(page,6);
         if(Build.VERSION.SDK_INT>=33){
@@ -447,11 +578,14 @@ public class Main extends Activity {
             Rect screen=getWindowManager().getMaximumWindowMetrics().getBounds();
             boundsKey=((long)screen.width()<<32)|(screen.height()&0xffffffffL);
             android.content.res.Configuration cfg=getResources().getConfiguration();
-            boolean wide=cfg.screenWidthDp>=680&&cfg.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            boolean wide=cfg.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            boolean shortPanel=!wide&&cfg.screenHeightDp<820;
+            boolean tight=wide||shortPanel;
+            panel.minimum=dp(wide?736:350);
             for(View part:new View[]{header,card,head,sheet,note,buttons,tile,check,computers,soundHint,line})detach(part);
             page.removeAllViews();
             page.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
-            page.setPadding(dp(18),dp(wide?4:8),dp(18),dp(wide?6:20));
+            page.setPadding(dp(18),dp(wide?4:8),dp(18),dp(tight?5:12));
             LinearLayout left=page,right=page;
             if(wide){
                 left=block(null,false);right=block(null,false);
@@ -460,31 +594,26 @@ public class Main extends Activity {
                 page.addView(right,new LinearLayout.LayoutParams(0,-2,1));
             }
             tools.setVisibility(wide?View.GONE:View.VISIBLE);
-            sheet.setPadding(dp(12),dp(wide?4:12),dp(12),dp(wide?3:10));
+            sheet.setPadding(dp(12),dp(tight?4:12),dp(12),dp(tight?3:10));
             aboveTrack.setVisibility(wide?View.GONE:View.INVISIBLE);
-            belowTrack.getLayoutParams().height=dp(wide?4:10);
-            aboveRule.getLayoutParams().height=dp(wide?9:16);
-            for(InlineWheel w:fields)if(w!=null)w.getLayoutParams().height=dp(wide?86:120);
+            belowTrack.getLayoutParams().height=dp(tight?4:10);
+            aboveRule.getLayoutParams().height=dp(tight?8:16);
+            for(InlineWheel w:fields)if(w!=null)w.getLayoutParams().height=dp(wide?88:shortPanel?98:120);
             for(Toggle t:switches)if(t!=null)t.getLayoutParams().height=dp(wide?44:48);
             left.addView(header);space(left,wide?4:10);left.addView(card);
             detach(action);
-            boolean compact=cfg.screenWidthDp>=390&&(!wide||cfg.screenWidthDp>=810);
-            title.setMaxLines(2);title.setAutoSizeTextTypeUniformWithConfiguration(14,21,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-            info.setMinLines(compact?2:1);
-            if(compact){
-                action.setPadding(dp(6),0,dp(6),0);
-                LinearLayout.LayoutParams connection=new LinearLayout.LayoutParams(dp(110),dp(48));
-                connection.setMargins(dp(8),0,0,0);identity.addView(action,connection);
-            }else{
-                LinearLayout.LayoutParams connection=new LinearLayout.LayoutParams(-1,dp(48));
-                connection.topMargin=dp(10);card.addView(action,1,connection);
-            }
-            description.getLayoutParams().height=dp(wide?32:40);
-            quality.getLayoutParams().height=dp(wide?58:64);
-            card.setPadding(dp(20),dp(wide?9:18),dp(20),dp(wide?10:18));
+            title.setMaxLines(1);title.setAutoSizeTextTypeUniformWithConfiguration(12,21,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            info.setMinLines(1);
+            action.setPadding(dp(4),0,dp(4),0);
+            LinearLayout.LayoutParams connection=new LinearLayout.LayoutParams(dp(tight?94:108),dp(48));
+            connection.setMargins(dp(6),0,0,0);identity.addView(action,connection);
+            description.getLayoutParams().height=dp(tight?32:40);
+            quality.getLayoutParams().height=dp(64);
+            int side=dp(tight?10:16);
+            card.setPadding(side,dp(tight?9:16),side,dp(tight?10:16));
             left.addView(soundHint,new LinearLayout.LayoutParams(-1,-2));
-            if(!wide)space(left,10);
-            right.addView(head);space(right,wide?6:12);right.addView(sheet);
+            if(!wide)space(left,shortPanel?2:10);
+            right.addView(head);space(right,tight?4:12);right.addView(sheet);
             if(wide){
                 space(left,6);left.addView(line,new LinearLayout.LayoutParams(-1,dp(50)));
                 space(left,2);left.addView(note);space(left,6);left.addView(buttons);
@@ -495,19 +624,25 @@ public class Main extends Activity {
             }else{
                 tools.addView(computers,new LinearLayout.LayoutParams(dp(84),dp(48)));
                 tools.addView(check,new LinearLayout.LayoutParams(dp(90),dp(48)));
-                space(right,10);right.addView(note);
+                space(right,shortPanel?3:10);right.addView(note);
                 space(left,6);left.addView(buttons);
                 sheet.addView(line,new LinearLayout.LayoutParams(-1,dp(52)));
             }
-            scroll.scrollTo(0,0);scroll.requestApplyInsets();
+            panel.requestLayout();panel.requestApplyInsets();
         };
-        reflow.run();render();setContentView(scroll);
+        reflow.run();render();setContentView(panel);
         // Never request from a connection, a tile toggle, or a permission result.
-        if(!(this instanceof Quick)&&!prefs.getBoolean(AUDIO_ASKED,false)){
-            prefs.edit().putBoolean(AUDIO_ASKED,true).apply();
-            if(!canCaptureSound()){
-                requestingAudio=true;
-                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},AUDIO_REQUEST);
+        if(!(this instanceof Quick)){
+            List<String> permissions=new ArrayList<>();
+            if(!prefs.getBoolean(AUDIO_ASKED,false)&&!canCaptureSound())
+                permissions.add(android.Manifest.permission.RECORD_AUDIO);
+            if(Build.VERSION.SDK_INT>=33&&!prefs.getBoolean("notifyAsked",false)
+                    &&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                permissions.add(android.Manifest.permission.POST_NOTIFICATIONS);
+            if(!permissions.isEmpty()){
+                prefs.edit().putBoolean(AUDIO_ASKED,true).putBoolean("notifyAsked",Build.VERSION.SDK_INT>=33).apply();
+                requestingPermissions=true;
+                requestPermissions(permissions.toArray(new String[0]),STARTUP_PERMISSIONS);
             }
         }
         if(!quick&&state==null){page.setAlpha(0.4f);page.setTranslationY(dp(10));page.animate().alpha(1f).translationY(0).setDuration(240).setInterpolator(EASE).start();}
@@ -535,7 +670,7 @@ public class Main extends Activity {
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
             float x=getWidth()-dp(61),y=getHeight()/2f;
-            paint.setColor(slide>.5f?TEAL:0xff79747e);
+            paint.setColor(slide>.5f?(showingSession()?LIVE:TEAL):0xff79747e);
             c.drawRoundRect(x,y-dp(16),x+dp(52),y+dp(16),dp(16),dp(16),paint);
             if(slide<=.5f){
                 paint.setColor(0xffe6e0e9);
@@ -556,23 +691,52 @@ public class Main extends Activity {
             TextView hint=text(body,note,13,INK,false);
             hint.setPadding(dp(10),0,dp(10),dp(10));
         }
-        ScrollView list=new ScrollView(this);
-        LinearLayout rows=block(null,false);list.addView(rows);
-        int max=getResources().getDisplayMetrics().heightPixels/2;
-        body.addView(list,-1,Math.min(max,dp(50)*items.length));
+        // No nested scrolling. Lay out actions in columns on short windows.
+        boolean wide=getResources().getConfiguration().orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        int columns=wide?2:1;
+        int limit=Math.max(3,(getResources().getConfiguration().screenHeightDp-225)/48)*columns;
+        if(wide){
+            body.setPadding(dp(14),dp(6),dp(14),dp(4));
+            if(note!=null)body.getChildAt(1).setVisibility(View.GONE);
+        }
+        LinearLayout rows=block(body,false);
+        EditText filter=null;
+        if(items.length>limit){
+            filter=new EditText(this);filter.setHint("搜索设备名称或 IP");filter.setSingleLine();
+            body.addView(filter,body.indexOfChild(rows),new LinearLayout.LayoutParams(-1,dp(48)));
+        }
+        Button[] choices=new Button[items.length];
         for(int i=0;i<items.length;i++){
             int k=i;
-            Button b=button(rows,items[i],false,()->{dialog.dismiss();onPick.accept(k);});
+            Button b=choices[i]=button(rows,items[i],false,()->{dialog.dismiss();onPick.accept(k);});
             b.setTextSize(16);b.setMaxLines(2);b.setAutoSizeTextTypeUniformWithConfiguration(12,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
             b.setPadding(dp(16),0,dp(16),0);
             if(selected==i){b.setBackground(ripple(MIST,24));b.setTextColor(TEAL);
                 b.setCompoundDrawablesWithIntrinsicBounds(null,null,getDrawable(R.drawable.tick),null);
             }else b.setTextColor(NAVY);
         }
+        java.util.function.Consumer<String> populate=query->{
+            rows.removeAllViews();
+            int count=0;
+            LinearLayout row=null;
+            for(Button b:choices){
+                detach(b);
+                if(!b.getText().toString().toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT)))continue;
+                if(items.length>limit&&count>=limit-2&&b!=choices[choices.length-1]&&b!=choices[choices.length-2])continue;
+                if(count++%columns==0)row=block(rows,true);
+                row.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
+            }
+        };
+        populate.accept("");
+        if(filter!=null)filter.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){populate.accept(s.toString());}
+            public void afterTextChanged(android.text.Editable s){}
+        });
         button(body,"取消",false,dialog::dismiss);
         dialog.setContentView(body);dialog.setCanceledOnTouchOutside(true);
         Window w=dialog.getWindow();w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.setDimAmount(.34f);
-        dialog.show();w.setLayout(Math.min(dp(420),getResources().getDisplayMetrics().widthPixels-dp(44)),-2);
+        dialog.show();w.setLayout(Math.min(dp(wide?700:420),getResources().getDisplayMetrics().widthPixels-dp(44)),-2);
         body.setTranslationY(dp(10));body.animate().translationY(0).setDuration(210).setInterpolator(EASE).start();
     }
 
@@ -609,13 +773,27 @@ public class Main extends Activity {
     void change(int k,String v){String[] a=edit.split(",");a[k]=v;edit=String.join(",",a);render();}
     void render(){
         rendering=true;
+        boolean live=showingSession();
+        // Draw the active snapshot without replacing either draft or the user's saved preferences.
+        int profile=live?sessionLane:this.profile;
+        String edit=live?sessionValue:this.edit;
+        section.setText(live?"本次投屏":"串流设置");
+        section.setTextColor(live?LIVE:NAVY);profileSize.setTextColor(live?LIVE:NAVY);
+        undo.setVisibility(live?View.GONE:View.VISIBLE);
+        ((LinearLayout)undo.getParent()).getChildAt(1).setVisibility(live?View.GONE:View.VISIBLE);
+        undo.setText(editNext?"返回本次":"撤销");
+        save.setText(live?"调整下次投屏":"保存并同步");
+        quality.setEnabled(!live);quality.invalidate();
+        for(Toggle t:switches)if(t!=null)t.setEnabled(!live);
+        for(InlineWheel wheel:fields)if(wheel!=null)wheel.setLive(live);
+        for(Button b:profiles)b.setEnabled(!live);
         for(int i=0;i<2;i++){
             profiles[i].setSelected(profile==i);
             float radius=dp(22);
-            GradientDrawable face=box(profile==i?0xffe8def8:BG,0);
+            GradientDrawable face=box(profile==i?(live?0xffd4ede6:0xffe8def8):BG,0);
             face.setCornerRadii(i==0?new float[]{radius,radius,0,0,0,0,radius,radius}:new float[]{0,0,radius,radius,radius,radius,0,0});
             profiles[i].setBackground(new RippleDrawable(tint(0x226750a4),face,null));
-            profiles[i].setTextColor(profile==i?0xff4a4458:INK);
+            profiles[i].setTextColor(profile==i?(live?LIVE:0xff4a4458):INK);
             profiles[i].setText((profile==i?"✓  ":"")+(i==0?"系统共享":"ADB"));
         }
         renderSound();switches[1].setText(profile==1?"反控 ADB":"仅用硬编");
@@ -628,17 +806,31 @@ public class Main extends Activity {
         for(int i=1;i<=3;i++)fields[i].sync(Arrays.asList(OPTIONS[i]).indexOf(a[i]));
         for(int i:new int[]{1,3})switches[i].setChecked(a[i+4].equals("1"));
         fields[6].sync(Integer.parseInt(a[6]));
-        note.setText(audioDraft!=null?"声音尚未保存 · 手机发起时使用当前选择":!saved.equals(edit)&&a[1].equals("120")?"目标 120 FPS · 需系统高刷与编码支持":!saved.equals(edit)?"尚未保存 · 手机发起时使用当前设置":prefs.contains(OUT[profile])?"已保存，等待同步":profile==1?"ADB · 零视频缓冲，优先硬件解码":"系统共享 · 根据网络自动调整码率");
+        note.setTextColor(live?LIVE:INK);
+        note.setText(live?"已同步本次投屏参数 · 不会覆盖已保存的设置":audioDraft!=null?"声音尚未保存 · 手机发起时使用当前选择":!saved.equals(edit)&&a[1].equals("120")?"目标 120 FPS · 需系统高刷与编码支持":!saved.equals(edit)?"尚未保存 · 手机发起时使用当前设置":prefs.contains(OUT[profile])?"已保存，等待同步":profile==1?"ADB · 零视频缓冲，优先硬件解码":"系统共享 · 根据网络自动调整码率");
         rendering=false;
     }
     private String asking="",warned="",consentIp,consentPin;
     private boolean closeQuick;
-    private boolean captureSound;
+    private boolean captureSound,consentPending;
+    private final BroadcastReceiver pendingLock=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent i){
+            if(consentPending)cancelConsent(true);
+        }
+    };
+    private void cancelConsent(boolean locked){
+        consentPending=false;
+        Link.reportEnd(prefs,consentPin,consentIp,myName,asking,locked);
+        wake.release();
+    }
+    @Override protected void onDestroy(){
+        unregisterReceiver(pendingLock);
+        super.onDestroy();
+    }
     private void ask(String nonce,Link.Peer peer,String mode){
-        if(requestingAudio||nonce.equals(asking)||isFinishing()||!hasWindowFocus()||Projection.active)return;
-        asking=nonce;consentIp=peer.ip;consentPin=peer.pin;
+        if(requestingPermissions||nonce.equals(asking)||isFinishing()||!hasWindowFocus()||Projection.active||!Link.unlocked(this))return;
+        asking=nonce;consentPending=true;consentIp=peer.ip;consentPin=peer.pin;
         closeQuick=this instanceof Quick;
-        soundFallback.setVisibility(View.GONE);
         captureSound="1".equals(mode)&&canCaptureSound();
         android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
         Intent consent=Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
@@ -646,21 +838,23 @@ public class Main extends Activity {
     }
     public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(code,permissions,grants);
-        if(code==AUDIO_REQUEST){requestingAudio=false;refreshSoundHint();}
+        if(code==STARTUP_PERMISSIONS){requestingPermissions=false;refreshSoundHint();}
     }
     protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code!=42)return;
+        if(code!=42||!consentPending)return;
+        if(!Link.unlocked(this)){cancelConsent(true);return;}
+        consentPending=false;
         if(result==RESULT_OK&&data!=null&&!asking.isEmpty()){
             Intent run=new Intent(this,Projection.class).putExtra("consent",data).putExtra("nonce",asking)
                 .putExtra("captureSound",captureSound).putExtra("ip",consentIp).putExtra("pin",consentPin).putExtra("device",myName);
             startForegroundService(run);
             if(closeQuick)finish();
-        }else{command.set("STOP");wake.release();}
+        }else cancelConsent(false);
     }
     @Override protected void onResume(){super.onResume();refreshSoundHint();}
     protected void onStart(){super.onStart();startWorker();}
-    protected void onStop(){stopWorker();super.onStop();}
+    protected void onStop(){panel.connecting(false);stopWorker();super.onStop();}
     synchronized void stopWorker(){round++;if(worker!=null)worker.interrupt();command.set("GET");}
     void startWorker(){
         int n=++round;show("正在寻找电脑","请在同一局域网打开 Windows 客户端","搜索中…",null);
@@ -670,10 +864,6 @@ public class Main extends Activity {
     }
     void ui(int n,Runnable f){runOnUiThread(()->{if(round==n)f.run();});}
     void show(String name,String message,String label,Runnable fn){
-        show(name,message,label,fn,false);
-    }
-    void show(String name,String message,String label,Runnable fn,boolean offerFallback){
-        soundFallback.setVisibility(offerFallback?View.VISIBLE:View.GONE);
         if(!name.contentEquals(title.getText())){title.setText(name);title.setAlpha(.55f);title.animate().alpha(1f).setDuration(180).setInterpolator(EASE).start();}
         if(!message.contentEquals(info.getText()))info.setText(message);
         if(!label.contentEquals(action.getText())){action.setText(label);action.setAlpha(fn==null?.76f:1f);}action.setEnabled(fn!=null);
@@ -722,16 +912,22 @@ public class Main extends Activity {
                             preference=preferredHardware(dims,current);lookup=current+"/"+dims;
                         }
                         String payload="V3:"+preference+(parts.length==3?":"+parts[1]+":"+parts[2]:"");
-                        String[] v=link.request(cmd,cmd.startsWith("SAVE_")?pending:payload);
+                        String verb=authorized&&cmd.equals("GET")?"GET4":cmd;
+                        if(!pc.pin.isEmpty())link.flushEnd(prefs,pc.pin);
+                        if(n!=round)return;
+                        String[] v=link.request(verb,cmd.startsWith("SAVE_")?pending:payload);
+                        if(n!=round)return;
+                        if(Link.waiting(v)&&!"STOP".equals(command.get())&&pc.pin.equals(prefs.getString("pin","")))
+                            link.resume(this,v);
                         if(n!=round)return;
                         failures=0;
                         if(v[0].equals("STANDBY")||v[0].equals("OCCUPIED")){
                             authorized=false;auto=false;
                             boolean occupied=v[0].equals("OCCUPIED");
-                            ui(n,()->{reserved=false;show(link.computer,occupied?"其他手机正在投屏":"已配对 · 电脑正等待其他手机",occupied?"电脑使用中":"切换到本机",
+                            ui(n,()->{reserved=false;follow(null);show(link.computer,occupied?"其他手机正在投屏":"已配对 · 电脑正等待其他手机",occupied?"电脑使用中":"切换到本机",
                                 occupied?null:()->{command.set("CLAIM");wake.release();});});
                         }else if(v[0].equals("BUSY")){
-                            ui(n,()->show(link.computer,"电脑暂不可用，可切换到其他电脑","等待配对",null));
+                            ui(n,()->{follow(null);show(link.computer,"电脑暂不可用，可切换到其他电脑","等待配对",null);});
                             Thread.sleep(2200);break;
                         }else if(v[0].equals("WAIT")){
                             auto=false;
@@ -739,7 +935,7 @@ public class Main extends Activity {
                         }else if(v.length==4&&v[0].equals("OK")){
                             ui(n,()->show(link.computer,"请同时更新电脑端以使用分通道设置","等待更新",null));
                             Thread.sleep(1500);continue;
-                        }else if((v.length==7||v.length==8)&&v[0].equals("OK")&&valid(v[1])&&valid(v[4])){
+                        }else if((v.length==7||v.length==8||v.length==10)&&v[0].equals("OK")&&valid(v[1])&&valid(v[4])){
                             if(manual.isEmpty()&&!pc.cable()&&v[2].equals("IDLE")&&SystemClock.elapsedRealtime()>=nextUsb&&cmd.equals("GET")){
                                 nextUsb=SystemClock.elapsedRealtime()+4000;
                                 if(SystemClock.elapsedRealtime()>=cooldown&&Link.usbPresent())break;
@@ -757,49 +953,48 @@ public class Main extends Activity {
                             boolean close=cmd.equals("TOGGLE3")&&v[2].equals("IDLE");
                             if(cmd.equals("TOGGLE3")&&v[2].equals("STARTING"))waitingQuick=n;
                             ui(n,()->{
+                                CastStatus.observe(this,pc,link.computer,myName,v[2],v[5]);
                                 reserved=!v[2].equals("IDLE")&&!v[2].equals("PAIR");
                                 if(sent&&pending.equals(prefs.getString(OUT[lane],""))&&pending.equals(v[lane==0?1:4])){
                                     prefs.edit().remove(OUT[lane]).apply();
                                     if(profile==lane)render();
                                 }
-                                syncProfile(0,v[1]);syncProfile(1,v[4]);if(!sound().equals(lastSound))renderSound();
-                                if(!following.equals(v[5])){
-                                    following=v[5];
-                                    if(edit.equals(saved)&&!following.equals("AUTO"))selectProfile(following.equals("SHARE")?0:1);
-                                }
+                                if(v.length==10||!reserved)follow(v);
+                                else panel.connecting(!v[2].equals("LIVE"));
+                                syncProfile(0,v[1]);syncProfile(1,v[4]);
+                                if(!showingSession()&&!sound().equals(lastSound))renderSound();
                                 if(v[2].equals("RETRY")){
-                                    show(link.computer,"连接中断，正在重连…","取消重连",()->{command.set("STOP");wake.release();});return;
+                                    show(link.computer,v[3],Link.waiting(v)?"取消恢复":"取消重连",()->{command.set("STOP");wake.release();});return;
                                 }
                                 if(v[2].startsWith("ASK-")){
                                     String nonce=v[2].substring(4);
-                                    boolean offer="2".equals(v[6])&&!nonce.equals(asking);
-                                    Runnable cancel=()->{asking=nonce;soundFallback.setVisibility(View.GONE);command.set("STOP");wake.release();};
-                                    show(link.computer,offer?"仅电脑播放需要 ADB，请选择本次声音去向":"请在手机上确认系统屏幕共享","取消连接",cancel,offer);
-                                    if(offer){
-                                        fallbackBoth.setVisibility(canCaptureSound()?View.VISIBLE:View.GONE);
-                                        fallbackPhone.setOnClickListener(view->ask(nonce,pc,"0"));
-                                        fallbackBoth.setOnClickListener(view->ask(nonce,pc,"1"));
+                                    boolean exclusive="2".equals(v[6]);
+                                    String mode=exclusive&&canCaptureSound()?"1":exclusive?"0":v[6];
+                                    Runnable cancel=()->{asking=nonce;consentPending=false;Link.end(prefs,pc.pin,nonce,false);wake.release();};
+                                    show(link.computer,exclusive?"本次系统共享，手机仍会出声":"请在手机上确认系统屏幕共享","取消连接",cancel);
+                                    if(!nonce.equals(warned)&&(exclusive||v.length>=8&&!v[7].isEmpty())){
+                                        warned=nonce;toast(exclusive?"仅电脑播放需 ADB，本次"+("1".equals(mode)?"双端播放":"仅手机播放"):v[7]);
                                     }
-                                    if(v.length==8&&!v[7].isEmpty()&&!nonce.equals(warned)){
-                                        warned=nonce;toast(v[7]);
-                                    }
-                                    if(!offer)ask(nonce,pc,v[6]);
+                                    ask(nonce,pc,mode);
                                     return;
                                 }
                                 boolean live=v[2].equals("LIVE"),starting=v[2].equals("STARTING"),pair=v[2].equals("PAIR");
                                 diagnostics=live?v[3]:"";
-                                show(link.computer,live?(v[5].equals("USB")?"USB ADB · 正在投屏":v[5].equals("ADB")?"无线 ADB · 正在投屏":"系统共享 · 正在投屏"):(pc.cable()?"USB":pc.ip)+"  ·  "+v[3],live?"停止投屏":starting?"正在连接…":pair?"已开启无线调试，重试":"连接投屏",
-                                    starting?null:()->{command.set(live?"STOP":startCommand("START3"));wake.release();});
+                                show(link.computer,live?(v[5].equals("USB")?"USB ADB · 正在投屏":v[5].equals("ADB")?"无线 ADB · 正在投屏":"系统共享 · 正在投屏"):(pc.cable()?"USB":pc.ip)+"  ·  "+v[3],live?"停止投屏":starting?"取消连接":pair?"已开启无线调试，重试":"连接投屏",
+                                    ()->{panel.connecting(!live&&!starting);command.set(live||starting?"STOP":startCommand("START3"));wake.release();});
                                 if(close||waitingQuick==n&&!starting){waitingQuick=-1;if(live||close){toast(live?"已发起投屏":"已停止投屏");finish();}}
                             });
                         }else throw new java.io.IOException();
-                        if(!(auto&&authorized))wake.tryAcquire(650,java.util.concurrent.TimeUnit.MILLISECONDS);
+                        if(!(auto&&authorized)){
+                            boolean immediate=authorized&&(verb.equals("GET")||cmd.equals("START3")||cmd.equals("TOGGLE3"));
+                            if(!immediate)wake.tryAcquire(v.length>2&&v[2].equals("STARTING")?180:550,java.util.concurrent.TimeUnit.MILLISECONDS);
+                        }
                     }
                 }
             }catch(InterruptedException e){return;}
             catch(Exception e){
                 failures++;if(!"STOP".equals(command.get()))command.set("GET");
-                ui(n,()->{reserved=false;show("未找到电脑","请打开同一网络下的电脑端","搜索电脑",this::switchComputer);});
+                ui(n,()->{reserved=false;follow(null);show("未找到电脑","请打开同一网络下的电脑端","搜索电脑",this::switchComputer);});
                 try{Thread.sleep(Math.min(4000,350L<<Math.min(failures-1,4)));}catch(InterruptedException stop){return;}
             }
         }

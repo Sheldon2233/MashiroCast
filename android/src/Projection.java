@@ -5,6 +5,8 @@ import android.content.*;
 import android.content.pm.*;
 import android.graphics.Rect;
 import com.genymobile.scrcpy.video.FrameSize;
+import com.genymobile.scrcpy.video.ScreenEncoding;
+import com.genymobile.scrcpy.audio.PcmReader;
 import android.hardware.display.*;
 import android.media.*;
 import android.media.projection.*;
@@ -22,7 +24,22 @@ public final class Projection extends Service {
     static volatile boolean active;
     static volatile int virtualHz;
     private volatile boolean closing;
-    private volatile Link.Session link;
+    private boolean registered;
+    private Intent started;
+    private final java.util.concurrent.atomic.AtomicBoolean reported=new java.util.concurrent.atomic.AtomicBoolean();
+    private final BroadcastReceiver screenOff=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent i){endProjection(true);}
+    };
+    // Revocation while Wi-Fi is down has no media socket to carry a stop.
+    // Keep an idempotent end notice for the next authenticated control poll.
+    private void endProjection(boolean locked){
+        if(!closing&&started!=null&&reported.compareAndSet(false,true)){
+            Link.reportEnd(getSharedPreferences("cast",MODE_PRIVATE),started.getStringExtra("pin"),
+                started.getStringExtra("ip"),started.getStringExtra("device"),started.getStringExtra("nonce"),locked);
+        }
+        finishCast();
+    }
+    private volatile Link.Session link,soundLink;
     private volatile DataOutputStream out;
     private MediaProjection projection;
     private DisplayManager displays;
@@ -55,7 +72,7 @@ public final class Projection extends Service {
     private Thread sampler;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final MediaProjection.Callback changes=new MediaProjection.Callback(){
-        @Override public void onStop(){finishCast();}
+        @Override public void onStop(){endProjection(!Link.unlocked(Projection.this));}
         @Override public void onCapturedContentResize(int w,int h){resize(w,h);}
     };
     private final DisplayManager.DisplayListener legacy=new DisplayManager.DisplayListener(){
@@ -74,17 +91,17 @@ public final class Projection extends Service {
     }
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent i,int flags,int id){
-        if(i==null||"stop".equals(i.getAction())){finishCast();return START_NOT_STICKY;}
+        if(i==null||"stop".equals(i.getAction())){endProjection(false);return START_NOT_STICKY;}
         if(active)return START_NOT_STICKY;
-        active=true;
+        active=true;started=i;
         try{
-            NotificationManager nm=getSystemService(NotificationManager.class);
-            nm.createNotificationChannel(new NotificationChannel("display","屏幕共享",NotificationManager.IMPORTANCE_LOW));
+            String name=getSharedPreferences("cast",MODE_PRIVATE).getString("pc."+i.getStringExtra("pin"),"电脑");
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,Projection.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);
-            Notification n=new Notification.Builder(this,"display").setContentTitle("正在共享屏幕")
-                .setSmallIcon(R.drawable.tile).setContentText("点按停止投屏").setContentIntent(stop)
-                .setOngoing(true).addAction(new Notification.Action.Builder(null,"停止",stop).build()).build();
+            Notification n=CastStatus.notification(this,name,"系统共享","正在投屏",stop);
             startForeground(17,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            registerReceiver(screenOff,new IntentFilter(Intent.ACTION_SCREEN_OFF),RECEIVER_NOT_EXPORTED);
+            registered=true;
+            if(!Link.unlocked(this)){endProjection(true);return START_NOT_STICKY;}
             Intent data=i.getParcelableExtra("consent");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,data);
             projection.registerCallback(changes,main);
@@ -93,7 +110,7 @@ public final class Projection extends Service {
             if(Build.VERSION.SDK_INT<34)displays.registerDisplayListener(legacy,main);
             wifi=getApplicationContext().getSystemService(WifiManager.class);
             new Thread(()->transport(i),"CastScreen").start();
-        }catch(Exception e){android.util.Log.e("CastScreen","Projection unavailable",e);finishCast();}
+        }catch(Exception e){android.util.Log.e("CastScreen","Projection unavailable",e);endProjection(false);}
         return START_NOT_STICKY;
     }
     private void finishCast(){
@@ -101,15 +118,42 @@ public final class Projection extends Service {
     }
     public void onDestroy(){
         closing=true;active=false;virtualHz=0;
+        if(registered)unregisterReceiver(screenOff);
         if(displays!=null&&Build.VERSION.SDK_INT<34)displays.unregisterDisplayListener(legacy);
         if(projection!=null){projection.unregisterCallback(changes);projection.stop();}
-        Link.Session s=link;
-        if(s!=null)new Thread(()->{
-            try{synchronized(this){if(out!=null){out.writeByte(8);out.writeInt(0);out.flush();}}}catch(IOException ignored){}
-            finally{try{s.close();}catch(IOException ignored){}}
+        Link.Session s=link,sound=soundLink;
+        if(s!=null||sound!=null)new Thread(()->{
+            try{if(sound!=null)sound.close();}catch(IOException ignored){}
+            try{if(s!=null)s.close();}catch(IOException ignored){}
         },"CastClose").start();
         super.onDestroy();
     }
+    // Take the fastest of four monotonic-clock probes. Never use civil time
+    // or persist this offset across reconnects. Old receivers keep DISPLAY v4.
+    private static String calibrated(Link.Session session,String nonce)throws IOException{
+        long best=500001,shift=0;
+        for(int i=0;i<4;i++){
+            long before=System.nanoTime()/1000;
+            String[] result=session.request("CLOCK5",nonce);
+            long after=System.nanoTime()/1000;
+            if(result.length!=2||!"TIME5".equals(result[0]))return nonce;
+            if(after-before<best){
+                best=after-before;
+                shift=Long.parseLong(result[1])-before-best/2;
+            }
+            if(after-before>80000)break;
+        }
+        return best>500000?nonce:nonce+":"+shift+":"+best;
+    }
+    private synchronized void clockReply(Link.Session owner,String message)throws IOException{
+        if(closing||owner!=link||out==null)return;
+        String[] f=message.split("\t");
+        if(f.length!=3)return;
+        if("1".equals(f[2])||"2".equals(f[2]))networkPressure="2".equals(f[2])?2:1;
+        long remote=Long.parseLong(f[1]);
+        out.writeByte(12);out.writeInt(16);out.writeLong(remote);out.writeLong(System.nanoTime()/1000);out.flush();
+    }
+    private volatile int networkPressure;
     private void transport(Intent request){
         SharedPreferences prefs=getSharedPreferences("cast",MODE_PRIVATE);
         String pin=prefs.getString("pin",""),ip=prefs.getString("last","");
@@ -129,7 +173,7 @@ public final class Projection extends Service {
                 if(expires!=0){
                     if(SystemClock.elapsedRealtime()>=expires)break;
                     SystemClock.sleep(Math.min(4500,450L<<Math.min(4,misses++)));
-                    if(closing)break;
+                    if(closing||SystemClock.elapsedRealtime()>=expires)break;
                     String last=prefs.getString("last",ip);
                     if(misses%3==0){
                         try{
@@ -138,10 +182,18 @@ public final class Projection extends Service {
                         }catch(Exception ignored){}
                     }else if(misses%3==1)peer=new Link.Peer(last,"",pin);
                 }
+                if(closing||expires!=0&&SystemClock.elapsedRealtime()>=expires)break;
+                if(!Link.unlocked(this)){endProjection(true);break;}
                 try(Link.Session session=new Link.Session(peer,request.getStringExtra("device"),prefs)){
-                    if(closing)break;
+                    if(closing||expires!=0&&SystemClock.elapsedRealtime()>=expires)break;
+                    if(!Link.unlocked(this)){endProjection(true);break;}
                     wired=peer.cable();if(wired)rssi=tx=0;link=session;
-                    String[] reply=session.request("DISPLAY",request.getStringExtra("nonce"));
+                    String nonce=request.getStringExtra("nonce");
+                    boolean capture=request.getBooleanExtra("captureSound",false)&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+                    // Bind this one-time audio choice to the consent challenge, never to saved settings.
+                    String[] ack=session.request("SHARE_SOUND",nonce+(capture?":1":":0"));
+                    boolean separate=ack.length>1&&"AUDIO4".equals(ack[ack.length-1]);
+                    String[] reply=session.request("DISPLAY",calibrated(session,nonce));
                     if("STOP".equals(reply[0]))break;
                     if(reply.length!=2||!"STREAM".equals(reply[0])||!Main.valid(reply[1]))throw new IOException("Receiver busy");
                     options=reply[1].split(",");
@@ -149,17 +201,20 @@ public final class Projection extends Service {
                     int cap=Integer.parseInt(options[2])*1000000;
                     policy=new RatePolicy(cap);budget=new RatePolicy.Pacer(cap);
                     session.socket.setSoTimeout(11000);
-                    session.socket.setSendBufferSize(192*1024);
+                    networkPressure=0;
+                    session.socket.setSendBufferSize(Math.max(32768,Math.min(196608,cap/8/60)));
                     Thread watch=new Thread(()->{
                         try{
                             while(!closing&&link==session){
                                 String message=session.read();
+                                if(message.startsWith("TIME5\t"))clockReply(session,message);
                                 if("STOP".equals(message)){if(link==session)finishCast();break;}
                             }
                         }catch(IOException ignored){}finally{try{session.close();}catch(IOException ignored){}}
                     },"CastStop");watch.setDaemon(true);watch.start();
-                    if(request.getBooleanExtra("captureSound",false)&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
-                        new Thread(()->audio(session),"CastAudio").start();
+                    if(capture){
+                        Link.Peer target=peer;
+                        new Thread(()->audio(session,separate,target,request.getStringExtra("device"),prefs,nonce),"CastAudio").start();
                     }
                     long connected=SystemClock.elapsedRealtime();
                     try{
@@ -172,7 +227,11 @@ public final class Projection extends Service {
                     if(closing)break;
                     if(expires==0)expires=SystemClock.elapsedRealtime()+60000;
                     if(display!=null)try{display.setSurface(null);}catch(RuntimeException ignored){}
-                }finally{link=null;out=null;}
+                }finally{
+                    link=null;out=null;
+                    Link.Session sound=soundLink;soundLink=null;
+                    if(sound!=null)try{sound.close();}catch(IOException ignored){}
+                }
             }
         }catch(Exception e){
             if(!closing)android.util.Log.e("CastScreen","Stream ended",e);
@@ -188,14 +247,28 @@ public final class Projection extends Service {
     // Event times use the Android monotonic clock. The receiver needs only the relative offset.
     private static long videoTime(long pts){
         long now=System.nanoTime()/1000;
-        return pts>now-2000000&&pts<=now+50000?pts:now;
+        return pts>0&&pts<=now+50000?pts:0;
     }
     private synchronized void timed(int kind,long micros,byte[] data,int length)throws IOException{
         if(closing)throw new EOFException();
         out.writeByte(kind);out.writeInt(length+8);out.writeLong(micros);out.write(data,0,length);out.flush();
     }
-    private void audio(Link.Session owner){
+    private void audio(Link.Session owner,boolean separate,Link.Peer peer,String device,SharedPreferences prefs,String nonce){
         AudioRecord a=null;
+        Link.Session channel=null;
+        OutputStream pcm=null;
+        // Never block the video encoder on a slow audio handshake, or queue PCM behind a keyframe.
+        if(separate)try{
+            channel=new Link.Session(peer,device,prefs);
+            if(!"PCM".equals(channel.request("AUDIO4",nonce)[0]))throw new IOException("No PCM channel");
+            channel.socket.setSendBufferSize(16384);
+            pcm=channel.socket.getOutputStream();
+            if(link!=owner||closing){channel.close();return;}
+            soundLink=channel;
+        }catch(Exception unavailable){
+            if(channel!=null)try{channel.close();}catch(IOException ignored){}
+            channel=null;pcm=null;
+        }
         try{android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);}
         catch(SecurityException ignored){}
         try{
@@ -207,35 +280,46 @@ public final class Projection extends Service {
             a=new AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(Math.max(19200,
                 AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT)))
                 .setAudioPlaybackCaptureConfig(config).build();
+            // Allocate before AudioRecord starts advancing the capture FIFO.
+            // Reserve the header in front of the PCM. One record write, no
+            // BufferedOutputStream copy and no waiting for another capture.
+            byte[] chunk=new byte[12+4096];
+            ByteBuffer header=ByteBuffer.wrap(chunk);
+            PcmReader reader=new PcmReader(a);
             a.startRecording();
-            byte[] chunk=new byte[960]; // 5 ms, 48 kHz stereo PCM16
-            AudioTimestamp stamp=new AudioTimestamp();
-            long frames=0,origin=0,probeAt=0;
             while(!closing&&link==owner){
-                int count=a.read(chunk,0,chunk.length);
+                int offset=pcm!=null?12:0;
+                int count=reader.read(chunk,offset);
                 if(count<=0)break;
-                long now=System.nanoTime()/1000;
-                if(frames>=probeAt){
-                    probeAt=frames+12000;
+                long pts=reader.pts;
+                if(link!=owner||closing)break;
+                if(pcm!=null){
                     try{
-                        if(a.getTimestamp(stamp,AudioTimestamp.TIMEBASE_MONOTONIC)==AudioRecord.SUCCESS){
-                            long base=stamp.nanoTime/1000-stamp.framePosition*1000/48;
-                            long sample=base+frames*1000/48;
-                            if(sample<=now+5000&&sample>=now-250000)origin=base;
-                        }
-                    }catch(RuntimeException ignored){}
+                        header.putInt(0,count+8);
+                        header.putLong(4,pts);
+                        pcm.write(chunk,0,count+12);
+                        continue;
+                    }catch(IOException broken){
+                        try{channel.close();}catch(IOException ignored){}
+                        pcm=null;
+                        System.arraycopy(chunk,offset,chunk,0,count);
+                    }
                 }
-                if(origin==0)origin=now-(frames+count/4)*1000/48;
-                long pts=origin+frames*1000/48;
-                frames+=count/4;
                 synchronized(this){
                     if(link!=owner||out==null)break;
-                    // Do not replay an old queue of PCM after a long blocked video write.
-                    if(System.nanoTime()/1000-pts>90000){origin=0;probeAt=frames;continue;}
+                    // Keep PCM continuous across the switch to the inline stream.
                     timed(10,pts,chunk,count);
                 }
             }
-        }catch(Exception ignored){}finally{if(a!=null)a.release();}
+        }catch(Exception failure){
+            if(!closing&&link==owner)android.util.Log.w("CastAudio","Playback capture unavailable",failure);
+        }finally{
+            if(a!=null)a.release();
+            if(channel!=null)try{channel.close();}catch(IOException ignored){}
+            if(separate)synchronized(this){
+                if(link==owner&&!closing&&out!=null)try{send(11,new byte[]{0});}catch(IOException ignored){}
+            }
+        }
     }
     private void radio(){
         if(wired){tx=rssi=0;return;}
@@ -271,7 +355,15 @@ public final class Projection extends Service {
                     if(rejected.contains(key))continue;
                     try{
                         if(split)tiles(plan,size,attempt,w,h,tw,th,count);
-                        else stream(open(plan,w,h,attempt,1),plan,size,attempt,w,h);
+                        else if(!plan.info.isHardwareAccelerated()){
+                            try{
+                                // Pace before the software encoder, leaving the hardware path untouched.
+                                stream(open(plan,w,h,attempt,1,true),plan,size,attempt,w,h,true);
+                            }catch(RuntimeException unsupported){
+                                if(closing||size!=dimensions)return;
+                                stream(open(plan,w,h,attempt,1,false),plan,size,attempt,w,h,false);
+                            }
+                        }else stream(open(plan,w,h,attempt,1,false),plan,size,attempt,w,h,false);
                         return;
                     }catch(RuntimeException bad){
                         failure=bad;
@@ -285,7 +377,7 @@ public final class Projection extends Service {
         send(6,new byte[]{1});closing=true;
         throw new IOException("No video encoder for requested dimensions",failure);
     }
-    private MediaCodec open(EncoderPlan plan,int w,int h,int fps,int count){
+    private MediaCodec open(EncoderPlan plan,int w,int h,int fps,int count,boolean pacedInput){
         String mime=EncoderPlan.TYPES[plan.kind];
         MediaCodecInfo.VideoCapabilities caps=plan.info.getCapabilitiesForType(mime).getVideoCapabilities();
         int target=Math.min(policy.target()/count,caps.getBitrateRange().getUpper());
@@ -297,18 +389,19 @@ public final class Projection extends Service {
                 format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                 format.setInteger(MediaFormat.KEY_BIT_RATE,caps.getBitrateRange().clamp(target));
                 format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
-                if(count==1){
+                if(count==1&&!pacedInput){
                     format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,fps);
-                    if(pass==0)format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,500000);
+                    if(pass==0)format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,plan.info.isHardwareAccelerated()?500000:100000);
                 }
                 format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,2);
                 if(pass==0){
                     format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
                     format.setInteger(MediaFormat.KEY_PRIORITY,0);
-                    format.setInteger(MediaFormat.KEY_LATENCY,1);
+                    format.setInteger(MediaFormat.KEY_LATENCY,0);
                     if(plan.info.isHardwareAccelerated())format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps);
                 }
-                codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+                if(pass==0)ScreenEncoding.configure(codec,format,!wired);
+                else codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
                 return codec;
             }catch(Exception bad){
                 if(codec!=null)codec.release();
@@ -316,35 +409,64 @@ public final class Projection extends Service {
             }
         }
     }
-    private void stream(MediaCodec codec,EncoderPlan plan,long size,int fps,int w,int h)throws Exception{
+    private void videoFormat(EncoderPlan plan,int fps,int layout,long size)throws IOException{
+        // Existing viewers read the four leading fields. The additional
+        // dimensions describe the original content, before fitting to a canvas.
+        int w=(int)(size>>>32),h=(int)size;
+        send(1,new byte[]{(byte)plan.kind,(byte)(plan.info.isHardwareAccelerated()?1:0),(byte)fps,(byte)layout,
+                (byte)(w>>>8),(byte)w,(byte)(h>>>8),(byte)h});
+    }
+    private void stream(MediaCodec codec,EncoderPlan plan,long size,int fps,int w,int h,boolean pacedInput)throws Exception{
         int kind=plan.kind,target=policy.target();
         MediaCodecInfo.VideoCapabilities caps=plan.info.getCapabilitiesForType(EncoderPlan.TYPES[kind]).getVideoCapabilities();
         
         target=Math.min(target,caps.getBitrateRange().getUpper());
         Surface surface=null;
+        SplitSurface latest=null;
         try{
             surface=codec.createInputSurface();codec.start();
-            bind(surface,w,h);
-            send(1,new byte[]{(byte)kind,(byte)(plan.info.isHardwareAccelerated()?1:0),(byte)fps});
+            if(pacedInput)latest=new SplitSurface();
+            bind(latest==null?surface:latest.open(w,h,fps,new Surface[]{surface}),w,h);
+            videoFormat(plan,fps,0,size);
             VideoBuffer unit=VideoBuffer.group(1,false)[0];
             int frames=0;boolean received=false;
+            final boolean trace=android.util.Log.isLoggable("CastTiming",android.util.Log.DEBUG);
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             long start=SystemClock.elapsedRealtime(),blocked=0,peak=0,paced=0,bytes=0;
             boolean fixed=false;
             while(!closing&&size==dimensions){
-                int index=codec.dequeueOutputBuffer(info,50000);
+                if(latest!=null&&latest.error!=null)throw latest.error;
+                if(latest!=null&&latest.stalled())throw new IllegalStateException("Software encoder stalled");
+                // Never sleep through an orientation change on a static screen.
+                int index=codec.dequeueOutputBuffer(info,12000);
                 if(index>=0){
                     try{
                         ByteBuffer b=codec.getOutputBuffer(index);
                         if(info.size>0)unit.read(b,info.size);
                     }finally{codec.releaseOutputBuffer(index,false);}
+                    if(size!=dimensions)return;
                     if(info.size<=0)continue;
-                    long ns=System.nanoTime(),delay=budget.reserve(ns,unit.size);
+                    long ns=System.nanoTime(),delay=budget.live(ns,unit.size);
                     if(delay>0)LockSupport.parkNanos(delay);
+                    if(size!=dimensions)return;
                     long begin=System.nanoTime();paced+=begin-ns;
                     if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){frames++;received=true;}
                     if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0)send(2,unit.bytes,unit.size);
-                    else timed(9,videoTime(info.presentationTimeUs),unit.bytes,unit.size);
+                    else{
+                        long stamp=videoTime(info.presentationTimeUs);
+                        if(policy.noteDelay(begin/1000-stamp,networkPressure,begin)&&!fixed){
+                            int reduced=Math.min(target,policy.target());
+                            if(reduced!=target){
+                                Bundle change=new Bundle();change.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,reduced);
+                                try{codec.setParameters(change);target=reduced;}catch(RuntimeException ignored){fixed=true;}
+                            }
+                        }
+                        networkPressure=0;
+                        if(trace&&(frames==1||frames%10==0))
+                            android.util.Log.d("CastTiming",plan.info.getName()+" capture to send (us) "+(begin/1000-stamp));
+                        timed(9,stamp,unit.bytes,unit.size);
+                        if(latest!=null)latest.encoded();
+                    }
                     long spent=System.nanoTime()-begin;blocked+=spent;peak=Math.max(peak,spent);bytes+=unit.size;
                 }
                 long now=SystemClock.elapsedRealtime();
@@ -364,6 +486,7 @@ public final class Projection extends Service {
             }
         }finally{
             if(display!=null)try{display.setSurface(null);}catch(RuntimeException ignored){}
+            if(latest!=null)latest.close();
             if(surface!=null)surface.release();
             codec.release();
         }
@@ -391,11 +514,11 @@ public final class Projection extends Service {
         Surface[] sinks=new Surface[count];
         try(SplitSurface gpu=new SplitSurface()){
             for(int i=0;i<count;i++){
-                enc[i]=open(plan,tw,th,fps,count);
+                enc[i]=open(plan,tw,th,fps,count,false);
                 sinks[i]=enc[i].createInputSurface();enc[i].start();
             }
             bind(gpu.open(w,h,fps,sinks),w,h);
-            send(1,new byte[]{(byte)plan.kind,(byte)(plan.info.isHardwareAccelerated()?1:0),(byte)fps,(byte)(count==4?3:h>=w?1:2)});
+            videoFormat(plan,fps,count==4?3:h>=w?1:2,size);
             int max=plan.info.getCapabilitiesForType(EncoderPlan.TYPES[plan.kind]).getVideoCapabilities().getBitrateRange().getUpper();
             int target=Math.min(max,policy.target()/count);
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -407,7 +530,7 @@ public final class Projection extends Service {
                 if(gpu.error!=null)throw gpu.error;
                 for(int i=0;i<count;i++){
                     if(data[i].size>0)continue;
-                    int index=enc[i].dequeueOutputBuffer(info,i!=0&&data[0].size==0?0:12000);
+                    int index=enc[i].dequeueOutputBuffer(info,i!=0&&data[0].size==0?0:12000/count);
                     if(index<0)continue;
                     try{
                         if(info.size<=0)continue;
@@ -416,14 +539,25 @@ public final class Projection extends Service {
                         else{data[i].read(packet,info.size);pts[i]=info.presentationTimeUs;}
                     }finally{enc[i].releaseOutputBuffer(index,false);}
                 }
+                if(size!=dimensions)return;
                 int videoLength=VideoBuffer.length(data);
                 if(videoLength>0){
                     for(int i=1;i<count;i++)if(pts[i]!=pts[0])throw new IllegalStateException("Tile timestamp mismatch");
                     int configLength=VideoBuffer.length(csd);
-                    long ns=System.nanoTime(),delay=budget.reserve(ns,videoLength+configLength);
+                    long ns=System.nanoTime(),delay=budget.live(ns,videoLength+configLength);
                     if(delay>0)LockSupport.parkNanos(delay);
+                    if(size!=dimensions)return;
                     long begin=System.nanoTime();paced+=begin-ns;
                     if(configLength!=0)writeGroup(2,csd,configLength,0);
+                    if(policy.noteDelay(begin/1000-videoTime(pts[0]),networkPressure,begin)&&!fixed){
+                        int reduced=Math.min(target,policy.target()/count);
+                        if(reduced!=target){
+                            Bundle change=new Bundle();change.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,reduced);
+                            try{for(MediaCodec codec:enc)codec.setParameters(change);target=reduced;}
+                            catch(RuntimeException ignored){fixed=true;}
+                        }
+                    }
+                    networkPressure=0;
                     writeGroup(9,data,videoLength,pts[0]);
                     long spent=System.nanoTime()-begin;blocked+=spent;peak=Math.max(peak,spent);
                     bytes+=videoLength+configLength;frames++;received=true;partial=0;

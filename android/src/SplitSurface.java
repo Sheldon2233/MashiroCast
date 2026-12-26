@@ -10,7 +10,7 @@ import java.util.concurrent.*;
 import static android.opengl.EGL14.*;
 import static android.opengl.GLES20.*;
 
-/** One capture, two or four GPU crops. All encoder surfaces receive the very same frame timestamp. */
+/** One capture, a paced software encoder or two/four GPU crops. All encoder surfaces receive the very same frame timestamp. */
 final class SplitSurface implements AutoCloseable {
     private final HandlerThread worker=new HandlerThread("CastCrop",android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE);
     private final Handler handler;
@@ -23,6 +23,38 @@ final class SplitSurface implements AutoCloseable {
     private SurfaceTexture texture;
     private Surface input;
     private volatile boolean closed;
+    // Single software encoders can otherwise accumulate hundreds of milliseconds
+    // of stale input. Coalesce unencoded images on the EGL thread, never packets.
+    private boolean encoding,pending,scheduled;
+    private long pendingNs,nextNs,period;
+    private volatile long submittedNs;
+    boolean stalled(){
+        long sent=submittedNs;
+        return sent!=0&&System.nanoTime()-sent>1500000000L;
+    }
+    private void runPump(){
+        scheduled=false;
+        if(closed||error!=null||!pending||encoding)return;
+        long now=System.nanoTime();
+        if(now<nextNs){
+            scheduled=true;handler.postDelayed(this::runPump,(nextNs-now+999999)/1000000);return;
+        }
+        try{
+            current(0);texture.getTransformMatrix(matrix);
+            glUniformMatrix4fv(transform,1,false,matrix,0);
+            glUniform4f(tile,1,1,0,0);
+            glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+            check(EGLExt.eglPresentationTimeANDROID(egl,outputs[0],pendingNs));
+            check(eglSwapBuffers(egl,outputs[0]));
+            encoding=true;submittedNs=now;pending=false;
+            // Keep a stable phase across handler wake-ups, without a
+            // catch-up burst when the encoder has missed a deadline.
+            nextNs=nextNs==0||now-nextNs>period/2?now+period:nextNs+period;
+        }catch(RuntimeException bad){error=bad;}
+    }
+    private final Runnable release=()->{submittedNs=0;encoding=false;if(!scheduled)runPump();};
+    void encoded(){handler.post(release);}
+
     volatile RuntimeException error;
     private static void check(boolean ok){
         if(!ok)throw new IllegalStateException("GPU crop failed "+eglGetError());
@@ -84,6 +116,19 @@ final class SplitSurface implements AutoCloseable {
         glTexParameteri(target,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         texture=new SurfaceTexture(count[0]);texture.setDefaultBufferSize(w,h);
         input=new Surface(texture);
+        if(sinks.length==1){
+            glViewport(0,0,w,h);check(glGetError()==GL_NO_ERROR);
+            period=1000000000L/fps;
+            texture.setOnFrameAvailableListener(t->{
+                if(closed||error!=null)return;
+                try{
+                    t.updateTexImage();pendingNs=t.getTimestamp();
+                    if(pendingNs<=0)pendingNs=System.nanoTime();
+                    pending=true;if(!scheduled)runPump();
+                }catch(RuntimeException bad){error=bad;}
+            },handler);
+            return;
+        }
         boolean vertical=h>=w,quad=sinks.length==4;
         glViewport(0,0,vertical&&!quad?w:w/2,vertical||quad?h/2:h);
         check(glGetError()==GL_NO_ERROR);

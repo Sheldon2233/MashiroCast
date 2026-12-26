@@ -28,7 +28,7 @@ final class InlineWheel extends View {
     InlineWheel(Context context,String title,String[] choices,boolean cyclic,IntConsumer change){
         super(context);
         loop=cyclic;
-        regular=android.graphics.Typeface.SANS_SERIF;
+        regular=getResources().getFont(R.font.rounded);
         bold=android.graphics.Typeface.create(regular,android.graphics.Typeface.BOLD);
         caption=title;labels=choices;onChange=change;
         density=getResources().getDisplayMetrics().density;
@@ -38,11 +38,26 @@ final class InlineWheel extends View {
         setContentDescription(title);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
+    private boolean live;
+    void setLive(boolean active){
+        if(live==active)return;
+        live=active;setEnabled(!active);
+        if(active){release();if(animation!=null)animation.cancel();position=index;}
+        invalidate();
+    }
     void sync(int n){
         if(index==n)return;
         if(animation!=null)animation.cancel();
         release();
-        index=n;position=n;setStateDescription(labels[n]);invalidate();
+        boolean animate=index>=0&&isLaidOut()&&isShown();
+        index=n;setStateDescription(labels[n]);scroll=0;
+        if(!animate){position=n;invalidate();return;}
+        if(loop)position+=Math.round((n-position)/labels.length)*labels.length;
+        // Programmatic motion never commits a user edit, vibrates or echoes a save.
+        animation=ValueAnimator.ofFloat(position,n);
+        animation.setInterpolator(Main.EASE);animation.setDuration(265);
+        animation.addUpdateListener(a->{position=(float)a.getAnimatedValue();invalidate();});
+        animation.start();
     }
     private float pitch(){return getHeight()*.268f;}
     private float center(){return getHeight()*.596f;}
@@ -73,10 +88,9 @@ final class InlineWheel extends View {
         if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
     }
     @Override public boolean onTouchEvent(MotionEvent event){
+        if(live)return false;
         int action=event.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
-            // Leave the caption as a scroll handle for small screens.
-            if(event.getY()<getHeight()*.18f)return false;
             getParent().requestDisallowInterceptTouchEvent(true);
             if(animation!=null)animation.cancel();
             pointer=event.getPointerId(0);down=event.getY();start=position;dragging=false;
@@ -102,6 +116,7 @@ final class InlineWheel extends View {
                 if(n==index&&Math.abs(dy)>pitch()*.34f)n+=dy>0?1:-1;
                 settle(n);
             }else{
+                if(down<getHeight()*.18f){settle(index);return true;}
                 performClick();
                 settle(index+(y<center()-pitch()/2?-1:y>center()+pitch()/2?1:0));
             }
@@ -110,6 +125,7 @@ final class InlineWheel extends View {
     }
     @Override public boolean performClick(){super.performClick();return true;}
     @Override public boolean onGenericMotionEvent(MotionEvent e){
+        if(live)return false;
         if(e.getAction()!=MotionEvent.ACTION_SCROLL)return super.onGenericMotionEvent(e);
         scroll+=e.getAxisValue(MotionEvent.AXIS_VSCROLL);
         int steps=(int)scroll;scroll-=steps;
@@ -117,18 +133,20 @@ final class InlineWheel extends View {
         return true;
     }
     @Override public boolean onKeyDown(int key,KeyEvent e){
+        if(live)return false;
         if(key==KeyEvent.KEYCODE_DPAD_UP&&(loop||index>0)){settle(index-1);return true;}
         if(key==KeyEvent.KEYCODE_DPAD_DOWN&&(loop||index+1<labels.length)){settle(index+1);return true;}
         return super.onKeyDown(key,e);
     }
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info){
         super.onInitializeAccessibilityNodeInfo(info);
-        info.setClassName("android.widget.SeekBar");info.setScrollable(true);
+        info.setClassName("android.widget.SeekBar");info.setScrollable(!live);if(live)return;
         info.setRangeInfo(new AccessibilityNodeInfo.RangeInfo(AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT,0,labels.length-1,index));
         if(loop||index>0)info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
         if(loop||index<labels.length-1)info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
     }
     @Override public boolean performAccessibilityAction(int action,Bundle args){
+        if(live)return false;
         if(action==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD&&(loop||index<labels.length-1)){settle(index+1);return true;}
         if(action==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD&&(loop||index>0)){settle(index-1);return true;}
         return super.performAccessibilityAction(action,args);
@@ -147,9 +165,9 @@ final class InlineWheel extends View {
         if(getHeight()<density*95)s=Math.min(s,density*.9f);
         boolean active=isPressed()||isFocused();
         label(c,caption,getHeight()*.10f,15*s,active?Main.TEAL:Main.INK,true);
-        paint.setColor(active?0xffdcccfa:0xffe9dff9);
+        paint.setColor(live?0xffd4ede6:active?0xffdcccfa:0xffe9dff9);
         c.drawRect(0,y-h/2,getWidth(),y+h/2,paint);
-        paint.setColor(active?Main.TEAL:0xffbbaad4);paint.setStrokeWidth(Math.max(1,s));
+        paint.setColor(live?0xff77aea2:active?Main.TEAL:0xffbbaad4);paint.setStrokeWidth(Math.max(1,s));
         c.drawLine(0,y-h/2,getWidth(),y-h/2,paint);c.drawLine(0,y+h/2,getWidth(),y+h/2,paint);
         c.clipRect(0,getHeight()*.19f,getWidth(),getHeight());
         int middle=Math.round(position);
@@ -159,7 +177,7 @@ final class InlineWheel extends View {
             if(d>1.6f)continue;
             float strength=Math.max(0,1-d);
             label(c,labels[Math.floorMod(i,labels.length)],y+(i-position)*h,(14+4*strength)*s,
-                valueColor(d),d<.5f);
+                live&&d<.5f?Main.LIVE:valueColor(d),d<.5f);
         }
     }
     private int valueColor(float distance){

@@ -14,12 +14,58 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
+// This correction belongs to the Windows output device, not the phone or the initiator.
+sealed class Playback {
+    public readonly int Extra,Offset;
+    public readonly bool Exclusive;
+    public const int DefaultExtra=5;
+    public Playback(int extra=DefaultExtra,int offset=0,bool exclusive=false){
+        if((extra!=0&&extra!=5&&extra!=10)||offset< -20||offset>20||offset%5!=0)throw new ArgumentOutOfRangeException();
+        Extra=extra;Offset=offset;Exclusive=exclusive;
+    }
+    public int AudioMs(bool usb,bool weak){return Math.Min(54,(usb?8:weak?27:12)+Extra+Math.Max(0,-Offset));}
+    public int VideoMs(bool usb,bool weak){return AudioMs(usb,weak)+5+Offset;}
+    public string Label {get{return "音画同步  ·  "+(Offset==0?(Extra==0?"极速":Extra==5?"均衡":"稳定"):(Offset>0?"+":"")+Offset+" ms");}}
+    public string Arguments {get{return Extra+" "+Offset;}}
+    public override string ToString(){return Arguments+(Exclusive?" exclusive":"");}
+    public void ApplyOutput(ProcessStartInfo start){
+        start.EnvironmentVariables["MASHIROCAST_EXCLUSIVE"]=Exclusive?"1":"0";
+    }
+    public static string PeakGap(string value){
+        int gap;
+        return int.TryParse(value,out gap)&&gap>0?" · 最长到包间隔 "+(gap/1000.0).ToString("0.0")+" ms":"";
+    }
+    // Independent observations. Do not derive a fictitious network time
+    // by subtracting measurements from different hardware callbacks.
+    public static string SoundPath(string age,string peak,string lead){
+        long a,p,l;
+        if(!long.TryParse(age,out a)||!long.TryParse(peak,out p)||!long.TryParse(lead,out l)||
+           a<0||p<a||l<0)return "";
+        return string.Format(" · 音频采集至到包 {0:0.0} ms（近期峰值 {1:0.0} ms） · 声卡提前量 {2:0.0} ms",
+                             a/1000.0,p/1000.0,l/1000.0);
+    }
+    public static string OutputInfo(string line){
+        var m=Regex.Match(line,@"MC_OUTPUT (exclusive|shared) period=(\d{3,5})$");
+        if(!m.Success)return "";
+        return (m.Groups[1].Value=="exclusive"?" · 声卡独占 ":" · 声卡共享 ")+(int.Parse(m.Groups[2].Value)/1000.0).ToString("0.#")+" ms";
+    }
+    public static Playback Parse(string raw){
+        int extra,offset;string[] pair=raw.Split(' ');
+        bool direct=pair.Length==3&&pair[2]=="exclusive";
+        if((pair.Length!=2&&!direct)||!int.TryParse(pair[0],out extra)||!int.TryParse(pair[1],out offset)||
+            offset< -200||offset>200||offset%5!=0)return new Playback();
+        // Preserve the selected tier from 0.17. Never import a 200 ms wait.
+        if(extra==20||extra==40)extra/=4;
+        return extra==0||extra==5||extra==10?new Playback(extra,Math.Max(-20,Math.Min(20,offset)),direct):new Playback();
+    }
+}
+
 static class StreamOptions {
     public static string[] Levels={"720,30,8,h264,1,0,0,0","720,60,20,h264,1,0,0,0","1080,60,20,h264,1,0,0,0",
         "1440,60,100,auto,1,0,0,0","0,60,100,auto,1,0,0,0"};
     public static string[][] Choices={
         "0 720 1080 1440".Split(' '),"30 45 60 90 120".Split(' '),
-        "8 20 100".Split(' '),"h264 h265 av1 auto".Split(' '),
+        "8 20 50 100".Split(' '),"h264 h265 av1 auto".Split(' '),
         "0 1 2".Split(' '),"0 1".Split(' '),"0 1 2".Split(' '),"0 1".Split(' ')};
     // Zero means native. 1440 selects a 1440x2560 canvas. Other values select the short edge.
     public static string Native(string s){
@@ -27,7 +73,7 @@ static class StreamOptions {
         if(a.Length!=8&&a.Length!=9)return s;
         if(a[0]!="720"&&a[0]!="1080"&&a[0]!="1440")a[0]="0";
         if("4 8 12 16 20 25 30 40 50 60 80 100".Split(' ').Contains(a[2])){
-            int old=int.Parse(a[2]);a[2]=old<20?"8":old<100?"20":"100";
+            int old=int.Parse(a[2]);a[2]=old<20?"8":old<50?"20":old<100?"50":"100";
         }
         return string.Join(",",a);
     }
@@ -61,12 +107,14 @@ static class StreamOptions {
         var b=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
         return " --window-borderless --no-window-aspect-ratio-lock --render-fit=letterbox --window-x=0 --window-y=0 --window-width="+b.Width+" --window-height="+b.Height;
     }
-    public static string Args(string config,bool usb=false){
+    public static string Args(string config,bool usb=false,Playback sync=null){
         if(!Valid(config)) throw new ArgumentException();
         var v=config.Split(',');
-        return " --window-title=MashiroCast --print-fps --video-buffer=0 --hwdec=d3d11va --render-driver=direct3d11"+(v[0]=="0"?"":" --max-size="+v[0])+" --no-downsize-on-error --max-fps="+v[1]+" --video-bit-rate="+v[2]+"M --video-codec="+(v[3]=="auto"?"h265":v[3])+" --video-codec-options=frame-rate="+v[1]+",max-bframes=0"+(usb?",mc-wired=1":"")+
-        (v[4]=="0"?" --no-audio":(v[4]=="1"?" --audio-source=playback --audio-dup":" --audio-source=output --require-audio")+
-            " --audio-output-buffer=5 --audio-buffer="+(usb?"15":v[2]=="8"?"30":"20")+" --audio-codec="+(v[2]=="8"?"opus":"raw"))+(v[5]=="0"?" --no-control":" --no-clipboard-autosync")+WindowArgs(v[6])+(v[7]=="1"?" --always-on-top":"");
+        sync=sync??new Playback();
+        int video=v[4]=="0"?4:sync.VideoMs(usb,v[2]=="8");
+        return " --window-title=MashiroCast --no-power-on --print-fps --video-buffer="+video+" --hwdec=d3d11va --render-driver=direct3d11"+(v[0]=="0"?"":" --max-size="+v[0])+" --no-downsize-on-error --max-fps="+v[1]+" --video-bit-rate="+v[2]+"M --video-codec="+(v[3]=="auto"?"h265":v[3])+" --video-codec-options=frame-rate="+v[1]+",max-bframes=0,mc-clock=1"+(usb?",mc-wired=1":"")+
+        (v[4]=="0"?" --no-audio":(v[4]=="1"?" --audio-source=playback --audio-dup":" --audio-source=output")+
+            " --audio-output-buffer=5 --audio-buffer="+sync.AudioMs(usb,v[2]=="8")+" --audio-codec=raw")+(v[5]=="0"?" --no-control":" --no-clipboard-autosync --prefer-text")+WindowArgs(v[6])+(v[7]=="1"?" --always-on-top":"");
     }
 }
 // Freeze both routes at the start gesture, including unsaved edits. No preference writes.
@@ -79,7 +127,19 @@ sealed class CastSettings {
     }
 }
 partial class Receiver : IDisposable {
+    internal PhoneFiles files;
+    internal event Action<PhoneFiles,PlayerDrop> PlayerFile;
     internal CastSettings sessionSettings;
+    internal event Action SessionChanged;
+    internal string streamSize="",streamFormat="",activeAdb,audioNotice="";
+    internal string SessionProfile(bool adb){
+        if(sessionSettings==null)return null;
+        return adb?(activeAdb??sessionSettings.Adb):(route=="系统共享"&&activeSettings!=null?activeSettings:sessionSettings.Share);
+    }
+    internal void NotifySession(){
+        var notify=SessionChanged;
+        if(notify!=null)notify();
+    }
     public string fallbackNotice="";
     public int fallbackEvent;
     public CastSettings SavedSettings(){return new CastSettings(config,adbConfig);}
@@ -89,6 +149,23 @@ partial class Receiver : IDisposable {
 #else
     public const int Port=42751;
 #endif
+    internal int ListeningPort{get;private set;}
+    // Clients probe the same small port set. TCP and discovery UDP must move together.
+    void BindEndpoints(IPAddress address){
+        foreach(int offset in new[]{0,2,3,4}){
+            int port=Port+offset;
+            var listener=new TcpListener(address,port);
+            try{
+                listener.Start(8);
+                udp=new UdpClient(new IPEndPoint(address,port));
+                tcp=listener;ListeningPort=port;return;
+            }catch(SocketException e){
+                listener.Stop();
+                if(e.SocketErrorCode!=SocketError.AddressAlreadyInUse&&e.SocketErrorCode!=SocketError.AccessDenied)throw;
+            }
+        }
+        throw new IOException("投屏端口都在使用中，请检查是否有旧版投屏程序仍在运行。");
+    }
     public string adbConfig=StreamOptions.Levels[4];
     public string Profile(bool adb){return adb?adbConfig:config;}
     public void StoreProfile(bool adb,string profile,bool commonAudio=false){
@@ -155,9 +232,22 @@ partial class Receiver : IDisposable {
     string pin;
     Process player;
     int generation;
+    internal Playback playback=new Playback(),sessionPlayback=new Playback();
+    public void SavePlayback(Playback value){
+        lock(this){
+            string file=Path.Combine(dir,"playback");
+            File.WriteAllText(file+".tmp",value.ToString(),Encoding.ASCII);
+            if(File.Exists(file))File.Replace(file+".tmp",file,null);else File.Move(file+".tmp",file);
+            playback=value;
+        }
+    }
     public Receiver(string path,string bin){
         dir=path;engine=bin;
         Directory.CreateDirectory(dir);
+        try{
+            string file=Path.Combine(dir,"playback");
+            if(File.Exists(file)&&new FileInfo(file).Length<48)playback=Playback.Parse(File.ReadAllText(file));
+        }catch(IOException){}catch(UnauthorizedAccessException){}
         if(File.Exists(Path.Combine(dir,"state"))){
             var a=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(Path.Combine(dir,"state")),null,DataProtectionScope.CurrentUser)).Split('\n');
             if(StreamOptions.Valid(StreamOptions.Native(a[0])))config=StreamOptions.Native(a[0]);
@@ -194,8 +284,7 @@ partial class Receiver : IDisposable {
         cert=new X509Certificate2(ProtectedData.Unprotect(File.ReadAllBytes(f),null,DataProtectionScope.CurrentUser),"",X509KeyStorageFlags.DefaultKeySet);
         pin=Hash(cert.RawData);
         var addr=local?IPAddress.Loopback:IPAddress.Any;
-        tcp=new TcpListener(addr,Port);tcp.Start(8);
-        udp=new UdpClient(new IPEndPoint(addr,Port));
+        BindEndpoints(addr);
         Task.Run(()=>Discover());
         Task.Run(()=>Accept(tcp));
         localTest=local;if(!local)StartCable();
@@ -237,6 +326,12 @@ partial class Receiver : IDisposable {
                     var line=new StringBuilder();
                     int b;while((b=reader.Read())!=-1&&b!='\n'){if(line.Length>=1024)return;if(b!='\r')line.Append((char)b);}
                     if(b<0)return;
+                    if(line.ToString().StartsWith("ADBAUDIO1\t",StringComparison.Ordinal)){
+                        ReceiveAdbSound(line.ToString(),host,c,s,w);return;
+                    }
+                    if(line.ToString().Contains("\tAUDIO4\t")){
+                        ReceiveSound(line.ToString(),c,s,w);return;
+                    }
                     if(line.ToString().Contains("\tDISPLAY\t")){
                         ReceiveDisplay(line.ToString(),host,c,s,w);return;
                     }
@@ -248,10 +343,16 @@ partial class Receiver : IDisposable {
             }
         }
     }
+    static long ClockUs(){
+        long t=Stopwatch.GetTimestamp(),f=Stopwatch.Frequency;
+        return (t/f)*1000000+(t%f)*1000000/f;
+    }
     public bool Online {get{return trusted!="" && (DateTime.UtcNow-seen).TotalSeconds<5;}}
     public string Handle(string line,string host){
         var a=line.Split('\t');
         if(a.Length!=4||!Regex.IsMatch(a[0],"^[A-F0-9]{64}$"))return "BUSY";
+        bool follow=a[2]=="GET4";
+        if(follow)a[2]="GET";
         var phone=Regex.Replace(Encoding.UTF8.GetString(Convert.FromBase64String(a[1])),@"[\p{C}]","").Trim();
         if(phone.Length==0||phone.Length>80)return "BUSY";
         var token=Hash(Encoding.ASCII.GetBytes(a[0]));
@@ -262,6 +363,16 @@ partial class Receiver : IDisposable {
                 if(!SelectPhone(token,false))return "BUSY";
             }else return Advertise(token,phone,host,a[0],a[2]);
         }
+        // Session-scoped replies never select another phone or stop a new cast.
+        if(a[2]=="END5"){
+            if(shareNonce!=""&&(a[3]==shareNonce||a[3]==shareNonce+":lock")){
+                bool locked=a[3].EndsWith(":lock");
+                Stop();status=locked?"手机已锁屏，请解锁后重新共享":"共享已结束";
+                NotifySession();
+            }
+            return "OK";
+        }
+        if(a[2]=="RESUME5"&&(!AwaitingUnlock||wakeChallenge!=a[3]))return "STOP";
         if(!Online&&!running&&!busy&&status=="等待手机打开 MashiroCast")status="已配对，随时可以投屏";
         seen=DateTime.UtcNow;
         phones[trusted].Last=seen;
@@ -299,12 +410,31 @@ partial class Receiver : IDisposable {
                 else if(a[2]=="TOGGLE3")Stop();
                 break;
             case "START":if(!running&&!busy)Cast();break;
+            case "RESUME5":return UnlockPhone(a[3]);
+            case "CLOCK5":
+                if(request.Length==0||a[3]!=request||media!=null)return "STOP";
+                return "TIME5\t"+ClockUs();
+            case "SHARE_SOUND":
+                if(request!=""&&route=="系统共享"&&(a[3]==request+":0"||a[3]==request+":1")){
+                    string chosen=a[3].Substring(request.Length+1);
+                    activeSettings=StreamOptions.WithAudio(activeSettings,chosen);
+                    audioNotice=sessionSettings!=null&&sessionSettings.Share.Split(',')[4]=="2"?
+                        (chosen=="1"?"本次双端播放":"本次仅手机播放"):"";
+                    NotifySession();
+                }
+                break;
             case "STOP":Stop();break;
             case "TOGGLE":if(running||busy)Stop();else Cast();break;
         }
         string channel=busy||running?(route=="无线 ADB"?"ADB":route=="USB ADB"?"USB":route=="系统共享"?"SHARE":"AUTO"):"AUTO";
         string extra=modern?"\t"+adbConfig+"\t"+channel+"\t"+(request!=""?activeSettings:config).Split(',')[4]:"";
-        if(v3)extra+="\t"+(request!=""?fallbackNotice:"");
+        if(v3||follow)extra+="\t"+(follow&&AwaitingUnlock?"WAKE5-"+wakeChallenge:request!=""?fallbackNotice:"");
+        if(follow&&v3){
+            // Keep the durable settings in the original slots. The last fields are for display only.
+            bool active=(busy||running)&&sessionSettings!=null;
+            extra+="\t"+(active?SessionProfile(false):"")+"\t"+(active?SessionProfile(true):"");
+        }
+        if(a[2]=="SHARE_SOUND"&&request!=""&&a[3]==request+":1")extra+="\tAUDIO4";
         return "OK\t"+config+"\t"+(resuming||retryUntil!=0?"RETRY":request!=""?"ASK-"+request:running?"LIVE":busy?"STARTING":setup?"PAIR":"IDLE")+"\t"+(running&&detail!=""?detail+"  /  ":"")+status+extra;
     }
     public void Approve(){
@@ -315,12 +445,18 @@ partial class Receiver : IDisposable {
         phones.Remove(trusted);Stop();seen=DateTime.MinValue;allowAdb=false;hardwareChoice="h265";adbConfig=StreamOptions.WithoutSwitch(adbConfig);trusted=name=ip=pending=pendingKey=manual="";setup=false;Save();status="等待手机打开 MashiroCast";
     }
     public void Stop(){
-        generation++;sessionSettings=null;fallbackNotice="";retryUntil=shareDeadline=0;resuming=false;identity="";route="自动选择投屏方式";detail="";busy=running=false;request="";if(media!=null){
-            var current=media;var reply=mediaResponse;media=null;
+        if(files!=null){files.Dispose();files=null;}
+        generation++;sessionSettings=null;activeAdb=activeSettings=null;
+        fallbackNotice=audioNotice=streamSize=streamFormat=soundStats=detail="";
+        ClearRetry();shareDeadline=0;resuming=false;identity=shareNonce=request="";
+        route="自动选择投屏方式";busy=running=false;
+        CloseSound();
+        if(media!=null){
+            var current=media;var reply=mediaResponse;media=null;mediaResponse=null;
             Task.Run(()=>{try{if(reply!=null)reply.WriteLine("STOP");}catch{}finally{current.Close();}});
         }
         if(player!=null)try{player.Kill();}catch{}
-        player=null;status="已停止投屏";
+        player=null;status="已停止投屏";NotifySession();
     }
     ProcessStartInfo Info(string file,string args){
         return new ProcessStartInfo(Path.Combine(engine,file+".exe"),args){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=engine,RedirectStandardError=true};
@@ -344,7 +480,7 @@ partial class Receiver : IDisposable {
         return "";
     }
     public void Pair(string port,string code,CastSettings snapshot=null){
-        if(!allowAdb||busy||running||trusted==""||!Regex.IsMatch(code,"^[0-9]{6}$")||(port!=""&&!PortOK(port)))return;
+        if(DesktopBlocked||!allowAdb||busy||running||trusted==""||!Regex.IsMatch(code,"^[0-9]{6}$")||(port!=""&&!PortOK(port)))return;
         snapshot=snapshot??SavedSettings();int id=++generation;string host=ip;busy=true;status="正在配对无线调试…";
         Task.Run(()=>{
             try{
@@ -400,23 +536,27 @@ partial class Receiver : IDisposable {
     void Share(int id,bool foundAdb){
         lock(this){
             if(id!=generation)return;
-            recent.Clear();player=null;running=false;route="系统共享";
+            recent.Clear();player=null;running=false;streamSize=streamFormat=audioNotice="";route="系统共享";
             fallbackNotice=foundAdb?"ADB 串流启动失败，已切换到系统共享":"手机未开启 ADB 或未授权此电脑，已切换到系统共享";
+            if(sessionSettings.Share.Split(',')[4]=="2")fallbackNotice=foundAdb?
+                "ADB 串流未启动，系统共享时手机仍会出声":"ADB 未开启或未授权，系统共享时手机仍会出声";
             fallbackEvent++;
             AskForScreen();
         }
     }
     public void Cast(bool retry=false,CastSettings snapshot=null){
-        if(busy||running||trusted=="")return;
+        if(quit||DesktopBlocked||busy||running||trusted==""||retry&&(retryUntil==0||AwaitingUnlock||RetryExpired()))return;
         if(!retry){
-            sessionSettings=snapshot??SavedSettings();
-            retryUntil=0;identity="";priorPort="";fallbackNotice="";
+            soundStats=audioNotice="";sessionPlayback=playback;sessionSettings=snapshot??SavedSettings();
+            ClearRetry();identity="";priorPort="";fallbackNotice="";
         }
         if(sessionSettings==null)return;
+        Playback sync=sessionPlayback;
         bool foundAdb=false;
+        streamSize=streamFormat="";activeAdb=null;
         recent.Clear();detail="";int id=++generation;string host=ip,selected=sessionSettings.Adb,preferred=sessionSettings.Hint??(sessionSettings.Adb==adbConfig?hardwareChoice:"h265"),port=manual;manual="";
         if(retry&&SafeSerial(cableSerial)&&cableSerial==identity)host="USB:"+identity;
-        busy=true;setup=false;if(!retry){route="自动选择投屏方式";status="正在检查已授权的设备…";}
+        busy=true;setup=false;if(!retry){route="自动选择投屏方式";status="正在检查已授权的设备…";}NotifySession();
         Task.Run(()=>{
             try{
                 var serial=Locate==null?Find(host,port):Locate(host,port);
@@ -430,33 +570,113 @@ partial class Receiver : IDisposable {
                 string verified=DeviceIdentity(serial);
                 lock(this){
                     if(id!=generation)return;
-                    if(retry&&((identity!=""&&verified!=identity)||(identity==""&&(!Online||host!=priorHost)))){RetryAdb(id);return;}
-                    if(retry&&Now()>=retryUntil){Stop();status="重连超时，请重新连接";return;}
+                    if(retry&&(identity==""||verified!=identity)){
+                        if(verified!=""){Stop();status="设备已变化，请重新连接";}else RetryAdb(id);
+                        return;
+                    }
+                    if(retry&&RetryExpired())return;
                     priorHost=host;
                     priorPort=!wired&&serial.StartsWith(host+":",StringComparison.Ordinal)?serial.Substring(host.Length+1):"";
-                    identity=verified;route=wired?"USB ADB":"无线 ADB";status="正在连接手机…";
+                    identity=verified;route=wired?"USB ADB":"无线 ADB";status="正在连接手机…";NotifySession();
                 }
-                foreach(string settings in StreamOptions.Attempts(selected,preferred)){
-                    bool desktop=settings.Split(',')[6]=="2";
-                    var start=Info("scrcpy","--serial="+serial+StreamOptions.Args(settings,wired));
+                var attempts=new Queue<string>(StreamOptions.Attempts(selected,preferred));
+                bool silentRetry=false;
+                while(attempts.Count>0){
+                    string candidate=attempts.Dequeue();
+                    string settings=silentRetry?StreamOptions.WithAudio(candidate,"0"):candidate;
+                    bool desktop=settings.Split(',')[6]=="2",hasSound=settings.Split(',')[4]!="0";
+                    var start=Info("scrcpy","--serial="+serial+StreamOptions.Args(settings,wired,sync));
+                    sync.ApplyOutput(start);
+                    start.EnvironmentVariables["MC_AV_OFFSET_MS"]=sync.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    start.EnvironmentVariables["MC_VIDEO_HZ"]=settings.Split(',')[1];
+                    if(!hasSound)start.EnvironmentVariables["MC_NO_AUDIO"]="1";
+                    else start.EnvironmentVariables["MC_AUDIO_EXTRA"]=(settings.Split(',')[2]=="8"&&!wired?15:sync.Extra).ToString();
                     start.EnvironmentVariables["ADB"]=Path.Combine(engine,"adb.exe");
                     start.RedirectStandardOutput=true;
+                    start.EnvironmentVariables.Remove("MC_AUDIO_PIPE");
+                    using(var offer=hasSound&&!wired&&int.Parse(settings.Split(',')[2])>=50?OfferSound(host,id,start):null)
+                    using(var transfer=PhoneFiles.Prepare(settings,serial,wired,start))
                     using(var gpu=localTest?null:new GpuPreference(start.FileName))
                     using(var p=new Process{StartInfo=start}){
+                        var errors=new StringBuilder();
+                        var rtx=new RtxStatus();
+                        bool noSound=false,screenLocked=false,screenUnknown=false;
+                        string ageDetail="",roundTrip="",audioTime="",outputMode="",backupStats="";
+                        Action<string> audioEvent=line=>{
+                            if(line!=null&&line.Contains("MC_SCREEN ")){
+                                if(line.Contains("MC_SCREEN locked"))screenLocked=true;
+                                if(line.Contains("MC_SCREEN unavailable"))screenUnknown=true;
+                                return;
+                            }
+                            if(line!=null&&line.Contains("MC_RTX "))lock(this){if(rtx.Read(line))return;}
+                            if(line==null||!hasSound)return;
+                            bool unavailable=line.Contains("MC_AUDIO unavailable")||line.Contains("Demuxer 'audio': stream explicitly disabled")
+                                ||line.Contains("Audio disabled")||line.Contains("Audio recording error")||line.Contains("Audio encoder error")
+                                ||line.Contains("Could not open audio")||line.Contains("Could not initialize audio")||line.Contains("Audio socket send timeout");
+                            bool backup=line.Contains("MC_AUDIO playback");
+                            if(!unavailable&&!backup)return;
+                            lock(this)if(id==generation&&player==p){
+                                noSound=unavailable;
+                                activeAdb=noSound?StreamOptions.WithAudio(settings,"0"):settings;
+                                audioNotice=noSound?"电脑未收到音频，已保留画面":"已切换到备用音频通道";
+                                NotifySession();
+                            }
+                        };
+                        p.ErrorDataReceived+=(sender,ev)=>{
+                            if(ev.Data==null)return;
+                            audioEvent(ev.Data);
+                            if(errors.Length<8192)errors.AppendLine(ev.Data);
+                        };
                         p.OutputDataReceived+=(sender,eventArgs)=>{
                             var line=eventArgs.Data;
                             if(line==null)return;
+                            audioEvent(line);
+                            if(line.Contains("MC_OUTPUT ")){outputMode=Playback.OutputInfo(line);return;}
+                            if(line.Contains("MC_LANE ")){
+                                var lane=Regex.Match(line,@"MC_LANE first=(\d+) received=(\d+)");
+                                if(lane.Success)backupStats=" · 备用包抢先 "+lane.Groups[1].Value+" / "+lane.Groups[2].Value;
+                                return;
+                            }
+                            if(line.Contains("MC_SINK ")){
+                                var t=Regex.Match(line,@"delay=(\d+) period=\d+ missing=(\d+) dropped=(\d+)");
+                                if(t.Success)audioTime=" · 采集至声卡约 "+(long.Parse(t.Groups[1].Value)/1000.0).ToString("0.0")+" ms · 缺样 "+t.Groups[2].Value+" · 过期采样 "+t.Groups[3].Value+Playback.PeakGap(Regex.Match(line,@" gap=(\d+)").Groups[1].Value);
+                                var path=Regex.Match(line,@" age=(\d+) peakAge=(\d+) lead=(\d+)");
+                                if(t.Success&&path.Success)audioTime+=Playback.SoundPath(path.Groups[1].Value,path.Groups[2].Value,path.Groups[3].Value);
+                                return;
+                            }
+                            if(line.Contains("MC_CLOCK ")){
+                                var probe=Regex.Match(line,@"best rtt=(\d+)us");
+                                if(probe.Success)roundTrip=" · 起始往返 "+(long.Parse(probe.Groups[1].Value)/1000.0).ToString("0.0")+" ms";
+                                return;
+                            }
+                            if(line.Contains("MC_AGE ")){
+                                var age=Regex.Match(line,@"MC_AGE shown=(\d+) mean=(\d+)us peak=(\d+)us expired=(\d+)");
+                                if(age.Success)lock(this)if(id==generation&&player==p){
+                                    ageDetail=age.Groups[1].Value=="0"?"":" · 采集至渲染均值/峰值约 "+
+                                        int.Parse(age.Groups[2].Value)/1000+"/"+int.Parse(age.Groups[3].Value)/1000+" ms";
+                                    if(age.Groups[4].Value!="0")ageDetail+=" · 过期画面 "+age.Groups[4].Value;
+                                }
+                                return;
+                            }
                             if(desktop&&line.StartsWith("INFO: Texture"))RestoreBorderless(p,id);
                             if(line.Contains("MC_RATE ")||line.StartsWith("INFO: Texture")){
-                                lock(this)if(id==generation&&player==p&&!running){
-                                    busy=false;running=true;retryUntil=0;status="正在投屏";
-                                    detail=route+" · "+(settings.Split(',')[1]==selected.Split(',')[1]?"已连接":"已降低帧率上限");
+                                lock(this)if(id==generation&&player==p){
+                                    var texture=Regex.Match(line,@"^INFO: Texture(?: \([^)]+\))?:? (\d{2,5})x(\d{2,5})");
+                                    if(texture.Success)streamSize=texture.Groups[1].Value+" × "+texture.Groups[2].Value;
+                                    if(!running){
+                                        activeAdb=noSound?StreamOptions.WithAudio(settings,"0"):settings;
+                                        string codec=settings.Split(',')[3];
+                                        streamFormat=codec=="av1"?"AV1":codec=="h264"?"H.264":"H.265";
+                                        if(retry&&RetryExpired())return;
+                                        busy=false;running=true;ClearRetry();status="正在投屏";NotifySession();
+                                        detail=route+rtx.Detail+" · "+(settings.Split(',')[1]==selected.Split(',')[1]?"已连接":"已降低帧率上限");
+                                    }
                                 }
                             }
                             var sample=Regex.Match(line,@"^INFO: (\d{1,4}) fps\b");
                             if(sample.Success)lock(this)if(id==generation&&running&&player==p){
                                 int rate=int.Parse(sample.Groups[1].Value);Sample(rate);
-                                detail=route+" · 播放 "+rate+" FPS"+Recent();
+                                detail=route+rtx.Detail+" · 播放 "+rate+" FPS"+Recent()+roundTrip+ageDetail+outputMode+audioTime+backupStats;
                             }
                             if(!line.Contains("MC_RATE "))return;
                             var match=Regex.Match(line,@"MC_RATE (\d{1,5}) (\d{1,8}) (-?\d{1,3}) (-?\d{1,5}) ([01])");
@@ -467,23 +687,53 @@ partial class Receiver : IDisposable {
                             string measured=(int.Parse(match.Groups[2].Value)/10.0).ToString("0.#");
                             lock(this)if(id==generation&&running)status=radio+" · "+(match.Groups[5].Value=="1"?"限速":"目标 "+target)+" · 实发 "+measured+" Mbps";
                         };
-                        lock(this){if(id!=generation)return;p.Start();player=p;p.BeginOutputReadLine();}
-                        var errors=p.StandardError.ReadToEndAsync();
+                        lock(this){
+                            if(id!=generation)return;
+                            p.Start();player=p;
+                            if(transfer!=null){
+                                transfer.Drop+=(source,path)=>{
+                                    var notify=PlayerFile;
+                                    if(notify!=null)notify(source,path);
+                                };
+                                transfer.Start();
+                            }
+                            files=transfer;
+                            if(offer!=null)offer.Pipe.DisposeLocalCopyOfClientHandle();
+                            adbRoute=offer;
+                            p.BeginOutputReadLine();p.BeginErrorReadLine();
+                        }
                         if(!p.WaitForExit(10000))lock(this){if(id==generation&&!running&&!p.HasExited)p.Kill();}
                         p.WaitForExit();
                         lock(this){
                             if(id!=generation)return;
+                            files=null;
+                            if(adbRoute==offer)adbRoute=null;
                             player=null;bool hadVideo=running;running=false;
-                            if(p.ExitCode==2&&hadVideo){RetryAdb(id);return;}
-                            if(p.ExitCode==0){busy=false;status="投屏已结束";return;}
+                            if(rtx.Rejected){
+                                busy=false;ClearRetry();sessionSettings=null;activeAdb=null;
+                                status=rtx.Failure;NotifySession();return;
+                            }
+                            if(screenUnknown){Stop();status="无法确认手机解锁状态，请检查手机";return;}
+                            if(screenLocked){
+                                if(hadVideo||retry)RetryAdb(id,true);
+                                else{Stop();status="手机已锁屏，请解锁后连接";}
+                                return;
+                            }
+                            if(p.ExitCode==2&&(hadVideo||retry)){RetryAdb(id);return;}
+                            if(p.ExitCode==0){Stop();status="投屏已结束";return;}
+                            if(noSound&&!silentRetry){
+                                silentRetry=true;
+                                attempts=new Queue<string>(new[]{candidate}.Concat(attempts));
+                                busy=true;status="音频不可用，正在恢复画面…";NotifySession();continue;
+                            }
                             busy=true;status="正在重试视频编码…";
-                            File.WriteAllText(Path.Combine(dir,"scrcpy-error.log"),errors.Result);
-                            if(hadVideo)break;
+                            File.WriteAllText(Path.Combine(dir,"scrcpy-error.log"),errors.ToString());
+                            if(hadVideo){RetryAdb(id);return;}
                         }
                     }
                 }
             }catch(Exception ex){Debug.WriteLine(ex.Message);}
-            lock(this)if(retry&&retryUntil!=0)RetryAdb(id);else Share(id,foundAdb);
+            lock(this)if(retry||id==generation&&running)RetryAdb(id);else Share(id,foundAdb);
         });
     }
     public void Dispose(){quit=true;if(cable!=null)cable.Stop();if(tcp!=null)tcp.Stop();if(udp!=null)udp.Close();lock(this)Stop();if(monitor!=null)monitor.Wait(1200);}

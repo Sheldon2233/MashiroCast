@@ -17,7 +17,7 @@ final class AdaptiveRate implements AutoCloseable {
     private final RatePolicy policy;
     private final RatePolicy.Pacer pacer;
     private long start = SystemClock.elapsedRealtime();
-    private long written, blocked, peak, paced;
+    private long written, blocked, peak, paced, lastPictureNs;
     private int applied;
     private final int maxBitrate;
     private volatile int rssi, tx;
@@ -95,9 +95,29 @@ final class AdaptiveRate implements AutoCloseable {
         }
     }
 
-    void before(int bytes) {
+    private void apply(MediaCodec codec,int desired){
+        if (!fixed && desired != applied) {
+            Bundle update=new Bundle();
+            update.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,desired);
+            try{codec.setParameters(update);applied=desired;}
+            catch(RuntimeException unsupported){
+                fixed=true;Ln.w("Runtime bitrate update rejected, keeping payload pacing.");
+            }
+        }
+    }
+    void before(MediaCodec codec,int bytes,long pts) {
         long now = System.nanoTime();
-        long delay = pacer.reserve(now, bytes);
+        // Many small frames can block a multiplexed ADB connection just
+        // as effectively as one large IDR. Include rotation startup.
+        if(bytes>=32768||now-lastPictureNs<36000000L||lastPictureNs==0)
+            com.genymobile.scrcpy.audio.LanAudio.protect();
+        lastPictureNs=now;
+        long delay = pacer.live(now,bytes);
+        if(pts>0){
+            if(policy.noteDelay(now/1000-pts+delay/1000,ClockBridge.pressure,now))
+                apply(codec,Math.min(maxBitrate,policy.target()));
+            ClockBridge.pressure=0;
+        }
         if (delay <= 0) return;
         long end = now + delay;
         while (delay > 0 && !Thread.currentThread().isInterrupted()) {
@@ -108,6 +128,7 @@ final class AdaptiveRate implements AutoCloseable {
     }
 
     void after(MediaCodec codec, int bytes, long writeNs) {
+        if(writeNs>=4000000)com.genymobile.scrcpy.audio.LanAudio.protect();
         written += bytes;
         blocked += writeNs;
         peak = Math.max(peak, writeNs);
@@ -116,18 +137,10 @@ final class AdaptiveRate implements AutoCloseable {
         if (elapsed < 1000) return;
         long actual = written * 8000 / elapsed;
         int dbm = rssi, speed = tx;
+        com.genymobile.scrcpy.audio.LanAudio.radio(dbm,speed,actual,policy.cap,
+                blocked/1000000,peak/1000000,paced/1000000);
         int desired = Math.min(maxBitrate,policy.update(dbm, speed, blocked / 1000000, peak / 1000000, paced / 1000000, actual));
-        if (!fixed && desired != applied) {
-            Bundle update = new Bundle();
-            update.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, desired);
-            try {
-                codec.setParameters(update);
-                applied = desired;
-            } catch (RuntimeException unsupported) {
-                fixed = true;
-                Ln.w("Runtime bitrate update rejected, keeping payload pacing.");
-            }
-        }
+        apply(codec,desired);
         Ln.i("MC_RATE " + applied / 100000 + " " + actual / 100000 + " " + dbm + " " + speed + " " + (fixed ? 1 : 0));
         start = now;
         written = blocked = peak = paced = 0;

@@ -12,7 +12,10 @@ if((Get-FileHash build/ffmpeg-9.1.tar.xz).Hash -ne '1A4D394AE63D190A526CD052EB44
 tar.exe -xf build/ffmpeg-9.1.tar.xz -C build ffmpeg-9.1/libavutil ffmpeg-9.1/libavcodec
 Set-Content "$ff/libavutil/avconfig.h" -Encoding ascii -Value @('#define AV_HAVE_BIGENDIAN 0','#define AV_HAVE_FAST_UNALIGNED 1')
 $env:ZIG_GLOBAL_CACHE_DIR="$PWD\build\zig-cache"
-& $zig cc -target x86_64-windows-gnu -c -O2 -ffreestanding -fno-stack-protector "-I$ff" windows/VideoDevice.c -o build/video.obj
-if($LASTEXITCODE){throw 'Video device compile failed'}
-& $zig lld-link /dll /noentry /nodefaultlib /out:dist\MashiroCast\engine\VideoDevice.dll /implib:build\video.lib build\video.obj
-if($LASTEXITCODE){throw 'Video device link failed'}
+& $zig cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -shared -O2 -DMC_RTX_DLL "-I$ff" windows/VideoDevice.c windows/Rtx.c -o build/VideoDevice.dll
+if($LASTEXITCODE){throw 'Video device build failed'}
+& $zig cc -target x86_64-windows-gnu -mcpu=x86_64_v3 -O2 -UNDEBUG -Iwindows tests/Rtx.c -o build/test-rtx.exe
+if($LASTEXITCODE){throw 'GPU test build failed'}
+& ./build/test-rtx.exe
+if($LASTEXITCODE){throw 'GPU tests failed'}
+Copy-Item build/VideoDevice.dll dist/MashiroCast/engine/VideoDevice.dll -Force

@@ -7,11 +7,43 @@ import java.security.cert.CertificateException;
 import java.util.*;
 import javax.net.ssl.*;
 import android.content.SharedPreferences;
+import android.content.Context;
+import android.app.KeyguardManager;
+import android.os.PowerManager;
 import android.util.Base64;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 final class Link {
     static final int PORT=42751;
+    static final int[] PORTS={PORT,PORT+2,PORT+3,PORT+4};
+    static boolean allowedPort(int port){for(int p:PORTS)if(p==port)return true;return false;}
+    // Waking the display (a notification or the always-on display) is not an unlock.
+    static boolean unlocked(Context context){
+        PowerManager power=context.getSystemService(PowerManager.class);
+        KeyguardManager keys=context.getSystemService(KeyguardManager.class);
+        return power!=null&&power.isInteractive()&&keys!=null&&!keys.isKeyguardLocked()&&!keys.isDeviceLocked();
+    }
+    static boolean waiting(String[] v){
+        return v.length>=8&&"OK".equals(v[0])&&"RETRY".equals(v[2])&&v[7].startsWith("WAKE5-");
+    }
+    // A delayed stop is safe to resend only for the original computer and projection.
+    static synchronized void end(SharedPreferences prefs,String pin,String nonce,boolean lock){
+        if(pin!=null&&nonce!=null&&!nonce.isEmpty())
+            prefs.edit().putString("end."+pin,nonce+(lock?":lock":"")).apply();
+    }
+    static void reportEnd(SharedPreferences prefs,String pin,String ip,String device,String nonce,boolean lock){
+        if(pin==null||ip==null||nonce==null||nonce.isEmpty())return;
+        end(prefs,pin,nonce,lock);
+        new Thread(()->{
+            if(!pin.equals(prefs.getString("pin","")))return;
+            try(Session control=new Session(new Peer(ip,"",pin),device,prefs)){
+                control.flushEnd(prefs,pin);
+            }catch(Exception ignored){} // Delivered on next poll if the network is down.
+        },"CastEnd").start();
+    }
+    static synchronized void acknowledge(SharedPreferences prefs,String key,String value){
+        if(value.equals(prefs.getString(key,"")))prefs.edit().remove(key).apply();
+    }
     static boolean usbPresent(){
         try(Socket probe=new Socket()){
             probe.connect(new InetSocketAddress("127.0.0.1",PORT+1),160);return true;
@@ -28,7 +60,7 @@ final class Link {
         catch(Exception e){return false;}
     }
     static class Peer {
-        final String ip,name;String pin;
+        final String ip,name;String pin;int port;
         boolean cable(){return "127.0.0.1".equals(ip);}
         Peer(String ip,String name,String pin){this.ip=ip;this.name=name;this.pin=pin;}
     }
@@ -49,17 +81,17 @@ final class Link {
                         if(a.getBroadcast()!=null&&a.getAddress().isSiteLocalAddress())hosts.add(a.getBroadcast());
             }
             byte[] q="MASHIRO/1".getBytes(UTF_8);
-            for(InetAddress host:hosts)try{s.send(new DatagramPacket(q,q.length,host,PORT));}catch(IOException ignored){}
+            for(InetAddress host:hosts)for(int port:PORTS)try{s.send(new DatagramPacket(q,q.length,host,port));}catch(IOException ignored){}
             long end=android.os.SystemClock.elapsedRealtime()+1200;
 
             while(android.os.SystemClock.elapsedRealtime()<end){
                 DatagramPacket p=new DatagramPacket(new byte[512],512);
                 s.setSoTimeout(300);
                 try{s.receive(p);}catch(SocketTimeoutException e){continue;}
-                if(!p.getAddress().isSiteLocalAddress()||p.getPort()!=PORT)continue;
+                if(!p.getAddress().isSiteLocalAddress()||!allowedPort(p.getPort()))continue;
                 String[] v=new String(p.getData(),0,p.getLength(),UTF_8).split("\t");
                 if(v.length!=3||!v[0].equals("MC1")||!v[2].matches("[A-F0-9]{64}"))continue;
-                Peer peer=new Peer(p.getAddress().getHostAddress(),v[1],v[2]);
+                Peer peer=new Peer(p.getAddress().getHostAddress(),v[1],v[2]);peer.port=p.getPort();
                 if(preferred!=null){
                     if(preferred.isEmpty()||preferred.equals(peer.pin))return Collections.singletonList(peer);
                 }else if(found.size()<64&&!peer.name.isEmpty()&&peer.name.length()<=80&&!peer.name.matches(".*\\p{C}.*"))
@@ -93,8 +125,11 @@ final class Link {
             try{
                 socket.setEnabledProtocols(new String[]{"TLSv1.2"});
                 socket.setTcpNoDelay(true);socket.setSoTimeout(4500);
-                socket.connect(new InetSocketAddress(peer.ip,peer.cable()?PORT+1:PORT),peer.cable()?600:1800);
+                int port=peer.port!=0?peer.port:prefs.getInt("port."+peer.pin,PORT);
+                if(!allowedPort(port))port=PORT;
+                socket.connect(new InetSocketAddress(peer.ip,peer.cable()?PORT+1:port),peer.cable()?600:1800);
                 socket.startHandshake();
+                if(!peer.cable()&&port!=prefs.getInt("port."+peer.pin,PORT))prefs.edit().putInt("port."+peer.pin,port).apply();
                 in=new BufferedReader(new InputStreamReader(socket.getInputStream(),UTF_8));
                 out=new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(),UTF_8));
                 String hello=read();
@@ -121,6 +156,17 @@ final class Link {
         String[] request(String cmd,String value)throws IOException{
             out.write(prefix+cmd+"\t"+value+"\n");out.flush();
             return read().split("\t",-1);
+        }
+        void flushEnd(SharedPreferences prefs,String pin)throws IOException{
+            String key="end."+pin;
+            String value=prefs.getString(key,"");
+            if(!value.isEmpty()){
+                request("END5",value);
+                acknowledge(prefs,key,value);
+            }
+        }
+        void resume(Context context,String[] reply)throws IOException{
+            if(waiting(reply)&&unlocked(context))request("RESUME5",reply[7].substring(6));
         }
         public void close()throws IOException{socket.close();}
     }

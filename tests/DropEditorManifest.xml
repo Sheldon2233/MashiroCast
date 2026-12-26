@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.mashiro.drop">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <application android:label="Drop test">
+        <provider android:name=".DropEditor$SampleProvider" android:authorities="test.mashiro.drop.images"
+            android:exported="false" android:grantUriPermissions="true"/>
+        <activity android:name=".DropEditor" android:windowSoftInputMode="stateAlwaysVisible" android:exported="true"/>
+    </application>
+</manifest>

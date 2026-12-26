@@ -3,9 +3,83 @@ import com.genymobile.scrcpy.video.LoadGuard;
 import com.genymobile.scrcpy.video.FrameSize;
 import com.genymobile.scrcpy.video.FrameCadence;
 import com.genymobile.scrcpy.video.RatePolicy;
+import com.genymobile.scrcpy.audio.SampleClock;
 public final class RateTest {
     static void check(boolean b){if(!b)throw new AssertionError();}
     public static void main(String[] args){
+        RatePolicy delayGuard = new RatePolicy(50000000);
+        check(!delayGuard.noteDelay(60000,0,1000000000L));
+        check(!delayGuard.noteDelay(60000,0,1016000000L));
+        check(delayGuard.noteDelay(60000,0,1032000000L)&&delayGuard.target()==29700000);
+        check(!delayGuard.noteDelay(0,2,1050000000L)&&delayGuard.noteDelay(0,2,1500000000L));
+        check(delayGuard.target()==20700000);
+        RatePolicy.Pacer burstGuard=new RatePolicy.Pacer(8000000);
+        check(burstGuard.live(1000000000L,150000)==0);
+        check(burstGuard.live(1010000000L,20000)==20000000L);
+        check(burstGuard.live(1050000000L,20000)==0);
+        System.out.println("PASS frame age pressure, receiver feedback and live bandwidth accounting");
+        SampleClock submix=new SampleClock();
+        for(int i=0;i<12000;i++){
+            long t=(i+1L)*1024*1000/48+1000000,hardware=(i+1L)*1024+3072;
+            long pts=submix.batch(t+300,1024,t,hardware,true);
+            check(Math.abs(pts-(1000000+i*1024L*1000/48))<=1);
+        }
+        check(new SampleClock().batch(2000000,3072,2000000,4096,false)<1920000);
+        System.out.println("PASS 256 seconds of mixer timestamps with nonzero origin and a separate saturated FIFO");
+        SampleClock grouped=new SampleClock();
+        long firstBatch=grouped.batch(1021333,1024,1021333,1024,true);
+        long burst=grouped.batch(1085333,3072,0,0,false);
+        // One mixer period of timestamp lag after a burst is not sample loss.
+        long afterBurst=grouped.batch(1106666,1024,1085333,5120,true);
+        check(burst-firstBatch==21333&&Math.abs(afterBurst-burst-64000)<=500);
+        System.out.println("PASS a three-period delivery does not jump the audio clock");
+        SampleClock changing=new SampleClock();
+        long previous=0, totalFrames=0;
+        for(int i=0;i<10000;i++){
+            long t=3000000+(totalFrames+1024)*1000/48;
+            long hw=t-(i%4==0?0:21000);
+            long position=totalFrames+1024+((i/12)%2==0?4096:1024);
+            long at=changing.batch(t+(i%19==7?35000:0),1024,hw,position,true);
+            if(i>0)check(Math.abs(at-previous-21333)<=101);
+            check(Math.abs(at-(3000000+totalFrames*1000/48))<=2);
+            previous=at; totalFrames+=1024;
+        }
+        System.out.println("PASS changing mixer position and timestamp lag cannot skip or repeat a PCM packet");
+        SampleClock startup=new SampleClock();
+        long a0=startup.batch(1021333,1024,1021333,1024,true);
+        long a1=startup.batch(1021433,1024,0,0,true);
+        long a2=startup.batch(1021533,1024,0,0,true);
+        check(Math.abs(a1-a0-21333)<=101&&Math.abs(a2-a1-21333)<=101);
+        System.out.println("PASS early startup reads cannot move the clock backwards by a mixer period");
+        SampleClock biased=new SampleClock();
+        long start=0;
+        for(int i=0;i<6000;i++){
+            long now=4000000+(i+1L)*10000;
+            long when=biased.batch(now,480,now,(i+1L)*480+(i==0?0:1024),true);
+            if(i==0)start=when;
+            check(when==start+i*10000L);
+        }
+        System.out.println("PASS sustained one-period driver offset cannot accumulate into audio/video skew");
+        SampleClock blocked=new SampleClock();
+        blocked.batch(1010000,480,1010000,480,true);
+        check(blocked.batch(1560000,3072,0,0,false)==1010000);
+        check(blocked.batch(1560010,1024,1560000,26880,true)==1538667);
+        check(blocked.batch(1581333,1024,1581333,27904,true)==1560000);
+        System.out.println("PASS a blocked send timestamps old PCM as old and resumes at the drained mixer clock");
+        SampleClock recovered=new SampleClock();
+        recovered.batch(1010000,480,1010000,480,true);
+        recovered.batch(1250000,3072,0,0,false);
+        check(recovered.shouldProbe()&&recovered.batch(1270000,480,1270000,12960,true)==1260000);
+        System.out.println("PASS re-anchor the first drained period after a capture overrun");
+        SampleClock audio=new SampleClock();
+        check(audio.stamp(1010000,480,1010000,480)==1000000);
+        for(int i=1;i<6000;i++){
+            long arrival=1010000L+i*10000+(i%3)*2000;
+            long hardware=i%100==0?0:1010000L+i*10000;
+            check(audio.stamp(arrival,480,hardware,(i+1L)*480)==1000000L+i*10000);
+        }
+        check(audio.stamp(62000000,480,0,0)==61990000);
+        System.out.println("PASS PCM first-sample timestamps, driver jitter, missing stamps and capture overrun");
         for(int source:new int[]{60,90,120,144}){
             for(int target:new int[]{30,60,90,120}){
                 FrameCadence cadence=new FrameCadence(target);
@@ -52,7 +126,7 @@ public final class RateTest {
             check(port[0]==sample[3]&&port[1]==sample[4]&&land[0]==port[1]&&land[1]==port[0]);
         }
         System.out.println("PASS native, 1440x2560, 1080p and 720p in both orientations");
-        for (int cap:new int[]{8000000,20000000,100000000}){
+        for (int cap:new int[]{8000000,20000000,50000000,100000000}){
             RatePolicy p=new RatePolicy(cap);
             for(int i=0;i<12;i++)p.update(-50,550,12,4,0,1000000);
             check(p.target()==cap);
