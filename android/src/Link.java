@@ -8,8 +8,7 @@ import java.util.*;
 import javax.net.ssl.*;
 import android.content.SharedPreferences;
 import android.content.Context;
-import android.app.KeyguardManager;
-import android.os.PowerManager;
+import com.genymobile.scrcpy.video.ScreenProbe;
 import android.util.Base64;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -18,22 +17,30 @@ final class Link {
     static final int[] PORTS={PORT,PORT+2,PORT+3,PORT+4};
     static boolean allowedPort(int port){for(int p:PORTS)if(p==port)return true;return false;}
     // Waking the display (a notification or the always-on display) is not an unlock.
-    static boolean unlocked(Context context){
-        PowerManager power=context.getSystemService(PowerManager.class);
-        KeyguardManager keys=context.getSystemService(KeyguardManager.class);
-        return power!=null&&power.isInteractive()&&keys!=null&&!keys.isKeyguardLocked()&&!keys.isDeviceLocked();
+    enum End {
+        NORMAL(""), LOCKED(":lock"), UNAVAILABLE(":check");
+        final String suffix;
+        End(String suffix){this.suffix=suffix;}
     }
+    // null means the session may proceed. Missing services and exceptions
+    // are not a lock event, and cannot acknowledge a wake challenge.
+    static End screenBlock(Context context){
+        String state=ScreenProbe.keyguard(context);
+        if(ScreenProbe.OPEN.equals(state))return null;
+        return ScreenProbe.LOCKED.equals(state)?End.LOCKED:End.UNAVAILABLE;
+    }
+    static boolean unlocked(Context context){return screenBlock(context)==null;}
     static boolean waiting(String[] v){
         return v.length>=8&&"OK".equals(v[0])&&"RETRY".equals(v[2])&&v[7].startsWith("WAKE5-");
     }
     // A delayed stop is safe to resend only for the original computer and projection.
-    static synchronized void end(SharedPreferences prefs,String pin,String nonce,boolean lock){
+    static synchronized void end(SharedPreferences prefs,String pin,String nonce,End reason){
         if(pin!=null&&nonce!=null&&!nonce.isEmpty())
-            prefs.edit().putString("end."+pin,nonce+(lock?":lock":"")).apply();
+            prefs.edit().putString("end."+pin,nonce+reason.suffix).apply();
     }
-    static void reportEnd(SharedPreferences prefs,String pin,String ip,String device,String nonce,boolean lock){
+    static void reportEnd(SharedPreferences prefs,String pin,String ip,String device,String nonce,End reason){
         if(pin==null||ip==null||nonce==null||nonce.isEmpty())return;
-        end(prefs,pin,nonce,lock);
+        end(prefs,pin,nonce,reason);
         new Thread(()->{
             if(!pin.equals(prefs.getString("pin","")))return;
             try(Session control=new Session(new Peer(ip,"",pin),device,prefs)){
@@ -162,6 +169,9 @@ final class Link {
             String value=prefs.getString(key,"");
             if(!value.isEmpty()){
                 request("END5",value);
+                // Older receivers recognize only the bare nonce and :lock.
+                if(value.endsWith(End.UNAVAILABLE.suffix))
+                    request("END5",value.substring(0,value.length()-End.UNAVAILABLE.suffix.length()));
                 acknowledge(prefs,key,value);
             }
         }

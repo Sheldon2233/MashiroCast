@@ -28,14 +28,20 @@ public final class Projection extends Service {
     private Intent started;
     private final java.util.concurrent.atomic.AtomicBoolean reported=new java.util.concurrent.atomic.AtomicBoolean();
     private final BroadcastReceiver screenOff=new BroadcastReceiver(){
-        @Override public void onReceive(Context c,Intent i){endProjection(true);}
+        @Override public void onReceive(Context c,Intent i){endProjection(Link.End.LOCKED);}
     };
     // Revocation while Wi-Fi is down has no media socket to carry a stop.
     // Keep an idempotent end notice for the next authenticated control poll.
-    private void endProjection(boolean locked){
+    private boolean screenReady(){
+        Link.End block=Link.screenBlock(this);
+        if(block==null)return true;
+        endProjection(block);
+        return false;
+    }
+    private void endProjection(Link.End reason){
         if(!closing&&started!=null&&reported.compareAndSet(false,true)){
             Link.reportEnd(getSharedPreferences("cast",MODE_PRIVATE),started.getStringExtra("pin"),
-                started.getStringExtra("ip"),started.getStringExtra("device"),started.getStringExtra("nonce"),locked);
+                started.getStringExtra("ip"),started.getStringExtra("device"),started.getStringExtra("nonce"),reason);
         }
         finishCast();
     }
@@ -72,7 +78,7 @@ public final class Projection extends Service {
     private Thread sampler;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final MediaProjection.Callback changes=new MediaProjection.Callback(){
-        @Override public void onStop(){endProjection(!Link.unlocked(Projection.this));}
+        @Override public void onStop(){if(screenReady())endProjection(Link.End.NORMAL);}
         @Override public void onCapturedContentResize(int w,int h){resize(w,h);}
     };
     private final DisplayManager.DisplayListener legacy=new DisplayManager.DisplayListener(){
@@ -91,7 +97,7 @@ public final class Projection extends Service {
     }
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent i,int flags,int id){
-        if(i==null||"stop".equals(i.getAction())){endProjection(false);return START_NOT_STICKY;}
+        if(i==null||"stop".equals(i.getAction())){endProjection(Link.End.NORMAL);return START_NOT_STICKY;}
         if(active)return START_NOT_STICKY;
         active=true;started=i;
         try{
@@ -101,7 +107,7 @@ public final class Projection extends Service {
             startForeground(17,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             registerReceiver(screenOff,new IntentFilter(Intent.ACTION_SCREEN_OFF),RECEIVER_NOT_EXPORTED);
             registered=true;
-            if(!Link.unlocked(this)){endProjection(true);return START_NOT_STICKY;}
+            if(!screenReady())return START_NOT_STICKY;
             Intent data=i.getParcelableExtra("consent");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,data);
             projection.registerCallback(changes,main);
@@ -110,7 +116,7 @@ public final class Projection extends Service {
             if(Build.VERSION.SDK_INT<34)displays.registerDisplayListener(legacy,main);
             wifi=getApplicationContext().getSystemService(WifiManager.class);
             new Thread(()->transport(i),"CastScreen").start();
-        }catch(Exception e){android.util.Log.e("CastScreen","Projection unavailable",e);endProjection(false);}
+        }catch(Exception e){android.util.Log.e("CastScreen","Projection unavailable",e);endProjection(Link.End.NORMAL);}
         return START_NOT_STICKY;
     }
     private void finishCast(){
@@ -183,10 +189,10 @@ public final class Projection extends Service {
                     }else if(misses%3==1)peer=new Link.Peer(last,"",pin);
                 }
                 if(closing||expires!=0&&SystemClock.elapsedRealtime()>=expires)break;
-                if(!Link.unlocked(this)){endProjection(true);break;}
+                if(!screenReady())break;
                 try(Link.Session session=new Link.Session(peer,request.getStringExtra("device"),prefs)){
                     if(closing||expires!=0&&SystemClock.elapsedRealtime()>=expires)break;
-                    if(!Link.unlocked(this)){endProjection(true);break;}
+                    if(!screenReady())break;
                     wired=peer.cable();if(wired)rssi=tx=0;link=session;
                     String nonce=request.getStringExtra("nonce");
                     boolean capture=request.getBooleanExtra("captureSound",false)&&checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;

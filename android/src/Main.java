@@ -1161,12 +1161,12 @@ public class Main extends Activity {
     private boolean captureSound,consentPending;
     private final BroadcastReceiver pendingLock=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
-            if(consentPending)cancelConsent(true);
+            if(consentPending)cancelConsent(Link.End.LOCKED);
         }
     };
-    private void cancelConsent(boolean locked){
+    private void cancelConsent(Link.End reason){
         consentPending=false;
-        Link.reportEnd(prefs,consentPin,consentIp,myName,asking,locked);
+        Link.reportEnd(prefs,consentPin,consentIp,myName,asking,reason);
         wake.release();
     }
     @Override protected void onDestroy(){
@@ -1174,7 +1174,15 @@ public class Main extends Activity {
         super.onDestroy();
     }
     private void ask(String nonce,Link.Peer peer,String mode){
-        if(requestingPermissions||nonce.equals(asking)||isFinishing()||!hasWindowFocus()||Projection.active||!Link.unlocked(this))return;
+        if(requestingPermissions||nonce.equals(asking)||isFinishing()||!hasWindowFocus()||Projection.active)return;
+        Link.End block=Link.screenBlock(this);
+        if(block==Link.End.LOCKED)return; // Retry on the next poll after unlock.
+        if(block!=null){
+            asking=nonce;
+            Link.reportEnd(prefs,peer.pin,peer.ip,myName,nonce,block);
+            wake.release();
+            return;
+        }
         asking=nonce;consentPending=true;consentIp=peer.ip;consentPin=peer.pin;
         closeQuick=this instanceof Quick;
         captureSound="1".equals(mode)&&canCaptureSound();
@@ -1189,14 +1197,15 @@ public class Main extends Activity {
     protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(code!=42||!consentPending)return;
-        if(!Link.unlocked(this)){cancelConsent(true);return;}
+        Link.End block=Link.screenBlock(this);
+        if(block!=null){cancelConsent(block);return;}
         consentPending=false;
         if(result==RESULT_OK&&data!=null&&!asking.isEmpty()){
             Intent run=new Intent(this,Projection.class).putExtra("consent",data).putExtra("nonce",asking)
                 .putExtra("captureSound",captureSound).putExtra("ip",consentIp).putExtra("pin",consentPin).putExtra("device",myName);
             startForegroundService(run);
             if(closeQuick)finish();
-        }else cancelConsent(false);
+        }else cancelConsent(Link.End.NORMAL);
     }
     @Override protected void onResume(){super.onResume();refreshSoundHint();}
     protected void onStart(){super.onStart();startWorker();}
@@ -1328,7 +1337,7 @@ public class Main extends Activity {
                                     String nonce=v[2].substring(4);
                                     boolean exclusive="2".equals(v[6]);
                                     String mode=exclusive&&canCaptureSound()?"1":exclusive?"0":v[6];
-                                    Runnable cancel=()->{asking=nonce;consentPending=false;Link.end(prefs,pc.pin,nonce,false);wake.release();};
+                                    Runnable cancel=()->{asking=nonce;consentPending=false;Link.end(prefs,pc.pin,nonce,Link.End.NORMAL);wake.release();};
                                     show(link.computer,exclusive?"本次系统共享，手机仍会出声":"请在手机上确认系统屏幕共享","取消连接",cancel);
                                     if(!exclusive&&!nonce.equals(warned)&&v.length>=8&&!v[7].isEmpty()){
                                         warned=nonce;toast(v[7]);

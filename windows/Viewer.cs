@@ -6,8 +6,8 @@ using System.Threading;
 using P=System.IntPtr;
 
 // Separate x64 process, using the exact FFmpeg 63 / avutil 61 and SDL3 DLLs supplied with the desktop package.
-[assembly:System.Reflection.AssemblyVersion("0.31.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.31.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.31.1.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.31.1.0")]
 class Viewer {
     const string AV="avcodec-63.dll", U="avutil-61.dll", S="SDL3.dll";
     [DllImport("VideoDevice.dll")] static extern int mc_rtx_open(P graphics);

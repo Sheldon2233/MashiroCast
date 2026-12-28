@@ -38,6 +38,7 @@ $src+= (Resolve-Path adaptive/RatePolicy.java).Path
 $src+= (Resolve-Path adaptive/FrameSize.java).Path
 $src+= (Resolve-Path adaptive/FrameCadence.java).Path
 $src+= (Resolve-Path adaptive/ScreenEncoding.java).Path
+$src+= (Resolve-Path adaptive/ScreenProbe.java).Path
 $src+= (Resolve-Path adaptive/VideoBuffer.java).Path
 $src+= (Resolve-Path adaptive/LoadGuard.java).Path
 Invoke-Checked javac.exe -encoding UTF-8 -source 8 -target 8 '-Xlint:-options' -bootclasspath "$android;$bt\core-lambda-stubs.jar" -d "$tmp\classes" @src

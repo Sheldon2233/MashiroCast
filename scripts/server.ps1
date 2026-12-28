@@ -114,7 +114,9 @@ $patched=$patched.Replace('connection.sendDeviceMeta(Device.getDeviceName());','
 $patched=$patched.Replace('Controller controller = null;', 'if (!com.genymobile.scrcpy.video.ScreenGuard.install()) return;
             Controller controller = null;')
 $patched=$patched.Replace('            connection.shutdown();','            com.genymobile.scrcpy.video.FilesBridge.stop();
+            com.genymobile.scrcpy.video.ScreenGuard.stop();
             connection.shutdown();')
+if(!$patched.Contains('ScreenGuard.stop();')){throw 'Screen guard teardown mismatch'}
 if(!$patched.Contains('FilesBridge.stop();')){throw 'File teardown mismatch'}
 if(!$patched.Contains('ScreenGuard.install()')){throw 'Screen guard mismatch'}
 if(!$patched.Contains('connection.clockBridge(')){throw 'Clock handshake mismatch'}

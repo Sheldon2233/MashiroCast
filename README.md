@@ -1,22 +1,24 @@
-# MashiroCast · 0.31.0
+# MashiroCast · 0.31.1
 
 把 Android 手机或平板的画面和声音投到 Windows 电脑。两端接入同一可信局域网，核对设备后即可连接。无需注册或云中转，普通投屏无需开启 ADB。
 
-**[下载 Android APK](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.0/MashiroCast.apk)**　·　**[下载 Windows 11 x64 完整包](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.0/MashiroCast-Win11-x64.zip)**　·　[更新说明](https://github.com/Sheldon2233/MashiroCast/releases/tag/v0.31.0)　·　[SHA-256 校验值](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.0/SHA256.txt)
+**[下载 Android APK](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/MashiroCast.apk)**　·　**[下载 Windows 11 x64 完整包](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/MashiroCast-Win11-x64.zip)**　·　[更新说明](https://github.com/Sheldon2233/MashiroCast/releases/tag/v0.31.1)　·　[SHA-256 校验值](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/SHA256.txt)
 
 - **手机或平板**　Android 16（API 36）及以上。安装 APK 后打开应用。
 - **电脑**　Windows 11 x64，Intel 第 12 代酷睿或 AMD Zen 3 及更新处理器，NVIDIA GeForce RTX 30 系列及更新显卡。完整解压 ZIP，保留 `engine` 和 `fonts` 文件夹，双击 `MashiroCast.exe`。
 
-[开始投屏](#开始投屏) · [无线 ADB 配对](#新手机首次连接) · [声音设置](#声音去向) · [连接排查](#连接排查) · [源码与构建](#源码与构建)
+**从旧版升级时请同时更新两端。** 在手机上覆盖安装 APK，在 Windows 托盘右键退出旧版，将新版完整解压到新目录。原有设置和配对记录会保留。
+
+[开始投屏](#开始投屏) · [手机已解锁却连不上](#手机已解锁却连不上) · [无线 ADB 配对](#新手机首次连接) · [声音设置](#声音去向) · [连接排查](#连接排查) · [源码与构建](#源码与构建)
 
 ## 界面预览
 
 首次连接时，对照手机和电脑上的八位代码，确认相同后在电脑点「允许配对」。
 
 <p align="center">
-  <img src="docs/screenshots/android-phone.png" width="31%" alt="Android 竖屏，显示工作电脑的八位核对码、五档画质和声音选项">
+  <img src="docs/screenshots/android-phone.png" width="31%" alt="Android 竖屏，显示客厅电脑的八位核对码、五档画质和声音选项">
   &nbsp;&nbsp;
-  <img src="docs/screenshots/windows.png" width="57.6%" alt="Windows 接收端，显示测试手机的相同核对码和允许配对按钮">
+  <img src="docs/screenshots/windows.png" width="57.6%" alt="Windows 接收端，显示同一核对码和允许配对按钮">
 </p>
 
 <details>
@@ -26,15 +28,24 @@
 
 ![横屏时设备和串流设置分列，八位代码完整显示](docs/screenshots/android-landscape.png)
 
-**平板横屏**
+**平板横屏 · ADB 模式**
 
-![Android 平板上左右两栏按可用空间排布](docs/screenshots/android-tablet.png)
+![Android 平板两栏布局，ADB 极致档选择原生分辨率和 60 FPS](docs/screenshots/android-tablet.png)
 
 </details>
 
-*以上为 0.31.0 在 Android 模拟器和 Windows 运行时的截图，使用测试设备名和临时核对码。*
+*截图来自 0.31.1 的 Android 17 模拟器和 Windows 11 测试窗口。配对时请以自己设备上显示的代码为准。*
 
-## 0.31.0 · 退出和移动程序
+## 手机已解锁却连不上
+
+如果看到「无法确认手机解锁状态，请检查手机」，请在手机上覆盖安装 0.31.1 APK，再从 Windows **托盘右键退出**旧版。将同版 Windows ZIP 完整解压到新目录后启动。随包的 `engine/scrcpy-server` 也有更新。保留原有配对，先选「自动」连接。
+
+- 在部分系统上，ADB 进程可能无法读取锁屏状态。遇到这种情况，手机端会在本机重新检查屏幕和锁屏状态。ADB 能继续投屏时，无需再点系统共享。
+- 如果两次都无法确认，「自动」会在首次连接时请求系统共享。请打开手机端并确认 Android 弹窗。系统共享无法提供反控和仅电脑出声。「ADB」模式只尝试 ADB。
+- 手机确实被锁住、熄屏或停留在锁屏页时，不会启动采集。投屏中若无法继续核实状态，程序会停止采集。解锁后再手动连接。
+- 如需排查，Windows 在 ADB 最终无法核实状态时会将最近一次失败的检查步骤与异常类型写到 `%LOCALAPPDATA%\MashiroCast\screen-guard.log`。无需发送配对码、凭据或完整设备日志。
+
+## 退出和移动 Windows 程序
 
 - 点窗口右上角的 × 只收进托盘。投屏、设备发现和文件互传可以继续。
 - 在 Windows 任务栏右下角找到 MashiroCast 图标，右键选择「退出」。等程序结束后，就可以移动整个安装目录或将它拖进回收站。配对记录和设置单独保存在用户目录中。

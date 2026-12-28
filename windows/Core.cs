@@ -372,9 +372,10 @@ partial class Receiver : IDisposable {
         }
         // Session-scoped replies never select another phone or stop a new cast.
         if(a[2]=="END5"){
-            if(shareNonce!=""&&(a[3]==shareNonce||a[3]==shareNonce+":lock")){
+            if(shareNonce!=""&&(a[3]==shareNonce||a[3]==shareNonce+":lock"||a[3]==shareNonce+":check")){
                 bool locked=a[3].EndsWith(":lock");
-                Stop();status=locked?"手机已锁屏，请解锁后重新共享":"共享已结束";
+                Stop();status=locked?"手机已锁屏，请解锁后重新共享":
+                    a[3].EndsWith(":check")?"手机系统未返回锁屏状态，请重试":"共享已结束";
                 NotifySession();
             }
             return "OK";
@@ -533,7 +534,44 @@ partial class Receiver : IDisposable {
     public string route="自动选择投屏方式";
     internal Func<string,string,string> Locate=null;
     internal bool NeedsAdbPort;
-    void Share(int id,bool foundAdb){
+    // stdout and stderr can deliver lines concurrently. A definite lock always
+    // takes precedence, even if another callback reported an API error first.
+    internal sealed class ScreenReport {
+        internal bool Locked;
+        internal string Failure;
+        internal void Read(string line){
+            if(line==null||!line.Contains("MC_SCREEN "))return;
+            lock(this){
+                if(line.Contains("MC_SCREEN locked"))Locked=true;
+                if(line.Contains("MC_SCREEN unavailable")){
+                    var stage=Regex.Match(line,@"MC_SCREEN unavailable ((?:context|power|keyguard|device|display)\.[a-zA-Z0-9_.]{1,72})(?:\s|$)");
+                    Failure=stage.Success?stage.Groups[1].Value:"unknown";
+                }
+            }
+        }
+    }
+    // Called with the receiver locked, after the player and both log readers exit.
+    bool ScreenStopped(int id,ScreenReport report,bool hadVideo,bool retry){
+        if(id!=generation||quit||DesktopBlocked||sessionSettings==null)return true;
+        if(report.Locked){
+            if(hadVideo||retry)RetryAdb(id,true);
+            else{Stop();status="手机已锁屏，请解锁后连接";NotifySession();}
+            return true;
+        }
+        if(report.Failure==null)return false;
+        // Keep only one diagnostic, never the full player log or the phone's identity.
+        try{File.WriteAllText(Path.Combine(dir,"screen-guard.log"),"MC_SCREEN unavailable "+report.Failure);}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+        if(!sessionSettings.RequireAdb&&!retry&&!hadVideo){
+            Share(id,true,true);
+        }else{
+            Stop();
+            status=hadVideo||retry?"无法核实屏幕状态，已停止投屏":"ADB 无法检查屏幕，请改用自动";
+            NotifySession();
+        }
+        return true;
+    }
+    void Share(int id,bool foundAdb,bool checkFailed=false){
         lock(this){
             if(id!=generation)return;
             if(sessionSettings!=null&&sessionSettings.RequireAdb){
@@ -546,6 +584,8 @@ partial class Receiver : IDisposable {
             fallbackNotice=foundAdb?"ADB 串流启动失败，已切换到系统共享":"手机未开启 ADB 或未授权此电脑，已切换到系统共享";
             if(sessionSettings.Share.Split(',')[4]=="2")fallbackNotice=foundAdb?
                 "ADB 串流未启动，系统共享时手机仍会出声":"ADB 未开启或未授权，系统共享时手机仍会出声";
+            if(checkFailed)fallbackNotice=sessionSettings.Share.Split(',')[4]=="2"?
+                "ADB 无法检查屏幕，系统共享时手机仍会出声":"ADB 无法检查屏幕，请在手机上确认系统共享";
             fallbackEvent++;
             AskForScreen();
         }
@@ -620,14 +660,11 @@ partial class Receiver : IDisposable {
                     using(var p=new Process{StartInfo=start}){
                         var errors=new StringBuilder();
                         var rtx=new RtxStatus();
-                        bool noSound=false,screenLocked=false,screenUnknown=false;
+                        bool noSound=false;
+                        var screen=new ScreenReport();
                         string ageDetail="",roundTrip="",audioTime="",outputMode="",backupStats="";
                         Action<string> audioEvent=line=>{
-                            if(line!=null&&line.Contains("MC_SCREEN ")){
-                                if(line.Contains("MC_SCREEN locked"))screenLocked=true;
-                                if(line.Contains("MC_SCREEN unavailable"))screenUnknown=true;
-                                return;
-                            }
+                            screen.Read(line);
                             if(line!=null&&line.Contains("MC_RTX "))lock(this){if(rtx.Read(line))return;}
                             if(line==null||!hasSound)return;
                             bool unavailable=line.Contains("MC_AUDIO unavailable")||line.Contains("Demuxer 'audio': stream explicitly disabled")
@@ -733,12 +770,7 @@ partial class Receiver : IDisposable {
                                 busy=false;ClearRetry();sessionSettings=null;activeAdb=null;
                                 status=rtx.Failure;NotifySession();return;
                             }
-                            if(screenUnknown){Stop();status="无法确认手机解锁状态，请检查手机";return;}
-                            if(screenLocked){
-                                if(hadVideo||retry)RetryAdb(id,true);
-                                else{Stop();status="手机已锁屏，请解锁后连接";}
-                                return;
-                            }
+                            if(ScreenStopped(id,screen,hadVideo,retry))return;
                             if(p.ExitCode==2&&(hadVideo||retry)){RetryAdb(id);return;}
                             if(p.ExitCode==0){Stop();status="投屏已结束";return;}
                             if(noSound&&!silentRetry){

@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.mashiro.cast" android:versionCode="31" android:versionName="0.31.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.mashiro.cast" android:versionCode="32" android:versionName="0.31.1">
  <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -11,6 +11,8 @@
  <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
  <application android:allowBackup="false" android:label="MashiroCast" android:icon="@drawable/icon" android:theme="@style/CastTheme">
+  <provider android:name=".ScreenStateProvider" android:authorities="cn.mashiro.cast.screen"
+      android:exported="true" android:permission="android.permission.DUMP" android:grantUriPermissions="false"/>
   <service android:name=".CastStatus" android:exported="false" android:foregroundServiceType="connectedDevice"/>
   <service android:name=".Projection" android:exported="false" android:foregroundServiceType="mediaProjection"/>
   <activity android:configChanges="screenSize|smallestScreenSize|orientation|screenLayout" android:name=".Main" android:exported="true" android:launchMode="singleTop">

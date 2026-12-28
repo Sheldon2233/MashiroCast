@@ -6,8 +6,8 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
-[assembly:System.Reflection.AssemblyVersion("0.31.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.31.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.31.1.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.31.1.0")]
 class App:Form,IMessageFilter {
     static readonly System.Drawing.Text.PrivateFontCollection faces=new System.Drawing.Text.PrivateFontCollection();
     internal static readonly FontFamily uiFont=LoadTypeface();
