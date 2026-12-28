@@ -1,28 +1,38 @@
-﻿$ErrorActionPreference='Stop'
+﻿param([switch]$WindowsOnly)
+$ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot\.."
 Copy-Item README.md,LICENSE dist\MashiroCast -Force
 New-Item -ItemType Directory -Force dist\MashiroCast\docs | Out-Null
-Copy-Item tests\RESULTS.md dist\MashiroCast\docs -Force
+Copy-Item tests\RESULTS.md,docs\SIGNING.md,docs\PRIVACY.md dist\MashiroCast\docs -Force
+$forbidden='(?i)(^|[\\/])(private[\\/]|key\.txt$)|\.(p12|jks|keystore|pfx|key|pem|idsig|pdb|lib)$'
+if(Get-ChildItem -LiteralPath dist\MashiroCast -Recurse -Force -File | Where-Object FullName -Match $forbidden){throw 'Unexpected private material in Windows directory'}
 $screens = 'android-phone.png','windows.png','android-landscape.png','android-tablet.png' |
     ForEach-Object { "docs/screenshots/$_" }
 New-Item -ItemType Directory -Force dist\MashiroCast\docs\screenshots | Out-Null
 Copy-Item -LiteralPath $screens -Destination dist\MashiroCast\docs\screenshots -Force
 Compress-Archive -Path dist\MashiroCast -DestinationPath dist/MashiroCast-Win11-x64.zip -Force
-Compress-Archive -Path android,windows,adaptive,scripts,tests,README.md,LICENSE,.gitignore -DestinationPath dist/MashiroCast-source.zip -Force
-# Include only the README images, leaving local preview captures out of the source archive.
-$source = [IO.Compression.ZipFile]::Open((Resolve-Path dist/MashiroCast-source.zip).Path, 'Update')
-try {
-    foreach ($screen in $screens) {
-        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($source, (Resolve-Path $screen).Path, $screen) | Out-Null
-    }
-} finally { $source.Dispose() }
-Get-ChildItem dist/*.zip,dist/*.apk,dist/*.gif,dist/MashiroCast/*.exe,dist/MashiroCast/engine/scrcpy-server |ForEach-Object {
-    "$((Get-FileHash $_).Hash)  $($_.Name)"
-}|Set-Content -Encoding ascii dist/SHA256.txt
-foreach($file in Get-ChildItem dist/*.zip){
+$windowsZip=Get-Item -LiteralPath dist/MashiroCast-Win11-x64.zip
+if($WindowsOnly){
+    $archives=@($windowsZip)
+    "$((Get-FileHash $windowsZip).Hash)  $($windowsZip.Name)" | Set-Content -Encoding ascii dist/SHA256.txt
+}else{
+    Compress-Archive -Path android,windows,adaptive,scripts,tests,README.md,LICENSE,.gitignore -DestinationPath dist/MashiroCast-source.zip -Force
+    # Keep a fixed allowlist for documentation and CI configuration.
+    $source = [IO.Compression.ZipFile]::Open((Resolve-Path dist/MashiroCast-source.zip).Path, 'Update')
+    try {
+        foreach ($screen in ($screens + @('docs/PRIVACY.md','docs/SIGNING.md','docs/signpath.xml','.github/workflows/windows.yml'))) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($source, (Resolve-Path $screen).Path, $screen) | Out-Null
+        }
+    } finally { $source.Dispose() }
+    Get-ChildItem dist/*.zip,dist/*.apk,dist/*.gif,dist/MashiroCast/*.exe,dist/MashiroCast/engine/scrcpy-server |ForEach-Object {
+        "$((Get-FileHash $_).Hash)  $($_.Name)"
+    }|Set-Content -Encoding ascii dist/SHA256.txt
+    $archives=Get-ChildItem dist/*.zip
+}
+foreach($file in $archives){
     $z=[IO.Compression.ZipFile]::OpenRead($file.FullName)
     try{
-        if($z.Entries.FullName -match 'private/|\.p12|key\.txt|\.pdb$|\.lib$'){throw 'Unexpected private material'}
+        if($z.Entries.FullName -match $forbidden){throw 'Unexpected private material'}
         $prefix = if ($file.Name -match 'Win11') { 'MashiroCast/' } else { '' }
         foreach ($required in @('README.md') + $screens) {
             if ($z.Entries.FullName -notcontains ($prefix + $required)) { throw "Missing $required" }

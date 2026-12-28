@@ -4,6 +4,10 @@
 
 **[下载 Android APK](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/MashiroCast.apk)**　·　**[下载 Windows 11 x64 完整包](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/MashiroCast-Win11-x64.zip)**　·　[更新说明](https://github.com/Sheldon2233/MashiroCast/releases/tag/v0.31.1)　·　[SHA-256 校验值](https://github.com/Sheldon2233/MashiroCast/releases/download/v0.31.1/SHA256.txt)
 
+[Code signing policy](https://github.com/Sheldon2233/MashiroCast/blob/main/docs/SIGNING.md) · [隐私政策](https://github.com/Sheldon2233/MashiroCast/blob/main/docs/PRIVACY.md) · [Windows 构建记录](https://github.com/Sheldon2233/MashiroCast/actions/workflows/windows.yml)
+
+**签名状态**　0.31.1 的 APK 已用项目本地密钥签名。Windows 主程序和 viewer.exe 尚未签名。项目正在申请 SignPath Foundation 免费代码签名，仅计划为这两个自研程序签名。请通过上方校验值核对下载文件。
+
 - **手机或平板**　Android 16（API 36）及以上。安装 APK 后打开应用。
 - **电脑**　Windows 11 x64，Intel 第 12 代酷睿或 AMD Zen 3 及更新处理器，NVIDIA GeForce RTX 30 系列及更新显卡。完整解压 ZIP，保留 `engine` 和 `fonts` 文件夹，双击 `MashiroCast.exe`。
 
@@ -195,7 +199,7 @@ ADB 恢复需要同一台配对手机通过加密连接应答，电脑再校验 
 
 ## 第一次连接
 
-1. 把 MashiroCast.apk 传到手机并安装。电脑解压 Windows 便携包后，双击 MashiroCast.exe，保留旁边完整的 engine 和 fonts 文件夹。如果防火墙询问，仅允许专用网络。程序未购买 Windows 代码签名证书。
+1. 把 MashiroCast.apk 传到手机并安装。电脑解压 Windows 便携包后，双击 MashiroCast.exe，保留旁边完整的 engine 和 fonts 文件夹。如果防火墙询问，仅允许专用网络。当前 Windows 版的签名范围见 [Code signing policy](https://github.com/Sheldon2233/MashiroCast/blob/main/docs/SIGNING.md)。
 2. 手机连 Wi-Fi，电脑接同一路由器的网线或 Wi-Fi。首次打开应用时，若尚未授权，Android 会询问录音权限。需要双端播放时可选「使用应用时允许」。拒绝也能投屏。Android 13 及以上首次打开新版时也会请求通知权限。允许后，下拉通知栏可查看投屏状态、电脑名和连接方式。点按通知可返回面板，系统共享另有停止按钮。拒绝后可从「连接设置 → 声音与通知权限」进入系统设置。电脑会显示手机设备名，手机会显示电脑名。核对两边的 8 位字母数字代码后，在电脑点「允许配对」。
 3. 如果只想走 ADB，请选中「ADB」再点「连接投屏」，连接失败会停在本页。普通连接保留自动选择，优先使用已授权的 USB ADB，其次查找已授权无线 ADB。未检测到已授权连接时，手机和电脑都会短暂提示「手机未开启 ADB 或未授权此电脑，已切换到系统共享」。如果已经找到 ADB 但启动视频失败，会显示不同的提示。随后请求 Android 系统共享，请在手机确认「整个屏幕」。每次新的系统共享都需要确认，收到意料外的请求请取消。请将两端一起更新到相同版本。
 4. 录音权限只用于捕获应用播放的内部声音，不采集麦克风。点击连接、快捷开关或收到电脑投屏请求时不会再询问录音权限。受保护内容或禁止播放捕获的应用可能没有画面或声音。

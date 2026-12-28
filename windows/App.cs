@@ -6,6 +6,8 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
+[assembly:System.Reflection.AssemblyProduct("MashiroCast")]
+[assembly:System.Reflection.AssemblyTitle("MashiroCast")]
 [assembly:System.Reflection.AssemblyVersion("0.31.1.0")]
 [assembly:System.Reflection.AssemblyFileVersion("0.31.1.0")]
 class App:Form,IMessageFilter {

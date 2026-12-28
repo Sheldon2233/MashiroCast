@@ -1,4 +1,4 @@
-﻿param($Sdk='E:\androidsdk',$Jdk='E:\android\jbr',$Zip="$PSScriptRoot\..\..\scrcpy.zip")
+﻿param($Sdk='E:\androidsdk',$Jdk='E:\android\jbr',$Zip="$PSScriptRoot\..\..\scrcpy.zip",[switch]$WindowsOnly)
 $ErrorActionPreference='Stop'
 Set-Location "$PSScriptRoot\.."
 $env:JAVA_HOME=$Jdk
@@ -6,7 +6,8 @@ $env:Path="$Jdk\bin;$env:Path"
 $bt="$Sdk\build-tools\36.0.0"
 $android="$Sdk\platforms\android-36\android.jar"
 function Invoke-Checked {param($program) & $program @args; if($LASTEXITCODE){throw "$program exited $LASTEXITCODE"}}
-New-Item -Force -ItemType Directory build,dist,dist\MashiroCast,private|Out-Null
+if($env:GITHUB_ACTIONS -and !$WindowsOnly){throw 'Android release signing runs on the local workstation only'}
+New-Item -Force -ItemType Directory build,dist,dist\MashiroCast|Out-Null
 New-Item -ItemType Directory -Force dist/MashiroCast/fonts|Out-Null
 Get-ChildItem android/res/font/rounded.ttf,android/res/raw/*_license.txt | ForEach-Object {
     $target=Join-Path "dist/MashiroCast/fonts" $_.Name
@@ -25,8 +26,11 @@ $player="dist/MashiroCast/engine/scrcpy.exe"
 if(!(Test-Path $player) -or !(Test-Path dist/MashiroCast/engine/AudioDevice.dll) -or (Get-ChildItem scripts/player.ps1,windows/AudioDevice.h,windows/AudioDevice.c,windows/Presentation.h,windows/Rtx.c,windows/Rtx.h,windows/Viewport.h,windows/Cadence.h,windows/ScreenView.h,windows/DesktopInput.h,windows/Preedit.h,windows/CopyBack.h,windows/SelectRegion.h,windows/DropTarget.c,windows/Playout.c,windows/AudioRace.h,windows/Playout.h,windows/Continuity.h,tests/Continuity.c,tests/Endpoint.c,tests/Viewport.c,tests/DesktopInput.c,tests/Clipboard.c|Where-Object LastWriteTime -gt (Get-Item $player).LastWriteTime) -or
     (Get-FileHash $player).Hash -eq (Get-FileHash build/scrcpy-win64-v5.2/scrcpy.exe).Hash){& "$PSScriptRoot/player.ps1"}
 if(!$env:MC_SKIP_SERVER){& "$PSScriptRoot\server.ps1" -Sdk $Sdk -Jdk $Jdk}
-Invoke-Checked "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:dist\MashiroCast\engine\viewer.exe windows\Viewer.cs windows\AudioSync.cs
-Invoke-Checked "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:dist\MashiroCast\MashiroCast.exe windows\Core.cs windows\EngineProcesses.cs windows\WirelessAdb.cs windows\PairWindow.cs windows\FileTransfer.cs windows\FilePanel.cs windows\PhoneDrag.cs windows\Transport.cs windows\ProjectionReceiver.cs windows\App.cs windows\Material.cs
+& "$PSScriptRoot\desktop.ps1"
+Copy-Item build\desktop\MashiroCast.exe dist\MashiroCast -Force
+Copy-Item build\desktop\viewer.exe dist\MashiroCast\engine -Force
+if($WindowsOnly){return}
+New-Item -Force -ItemType Directory private | Out-Null
 $tmp='build\'+[guid]::NewGuid().ToString('N')
 New-Item -Type Directory "$tmp\classes","$tmp\generated"|Out-Null
 Invoke-Checked "$bt\aapt2.exe" compile --dir android\res -o "$tmp\res.zip"
