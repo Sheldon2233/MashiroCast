@@ -3,8 +3,19 @@ Set-Location "$PSScriptRoot\.."
 Copy-Item README.md,LICENSE dist\MashiroCast -Force
 New-Item -ItemType Directory -Force dist\MashiroCast\docs | Out-Null
 Copy-Item tests\RESULTS.md dist\MashiroCast\docs -Force
+$screens = 'android-phone.png','windows.png','android-landscape.png','android-tablet.png' |
+    ForEach-Object { "docs/screenshots/$_" }
+New-Item -ItemType Directory -Force dist\MashiroCast\docs\screenshots | Out-Null
+Copy-Item -LiteralPath $screens -Destination dist\MashiroCast\docs\screenshots -Force
 Compress-Archive -Path dist\MashiroCast -DestinationPath dist/MashiroCast-Win11-x64.zip -Force
 Compress-Archive -Path android,windows,adaptive,scripts,tests,README.md,LICENSE,.gitignore -DestinationPath dist/MashiroCast-source.zip -Force
+# Include only the README images, leaving local preview captures out of the source archive.
+$source = [IO.Compression.ZipFile]::Open((Resolve-Path dist/MashiroCast-source.zip).Path, 'Update')
+try {
+    foreach ($screen in $screens) {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($source, (Resolve-Path $screen).Path, $screen) | Out-Null
+    }
+} finally { $source.Dispose() }
 Get-ChildItem dist/*.zip,dist/*.apk,dist/*.gif,dist/MashiroCast/*.exe,dist/MashiroCast/engine/scrcpy-server |ForEach-Object {
     "$((Get-FileHash $_).Hash)  $($_.Name)"
 }|Set-Content -Encoding ascii dist/SHA256.txt
@@ -12,6 +23,13 @@ foreach($file in Get-ChildItem dist/*.zip){
     $z=[IO.Compression.ZipFile]::OpenRead($file.FullName)
     try{
         if($z.Entries.FullName -match 'private/|\.p12|key\.txt|\.pdb$|\.lib$'){throw 'Unexpected private material'}
+        $prefix = if ($file.Name -match 'Win11') { 'MashiroCast/' } else { '' }
+        foreach ($required in @('README.md') + $screens) {
+            if ($z.Entries.FullName -notcontains ($prefix + $required)) { throw "Missing $required" }
+        }
+        foreach ($required in 'MashiroCast.exe','engine/adb.exe','engine/AdbWinApi.dll','engine/AdbWinUsbApi.dll') {
+            if ($file.Name -match 'Win11' -and $z.Entries.FullName -notcontains ($prefix + $required)) { throw "Missing $required" }
+        }
         if($file.Name -match 'source' -and $z.Entries.FullName -notcontains 'adaptive/FrameCadence.java'){throw 'Missing frame cadence source'}
         if($file.Name -match 'source' -and $z.Entries.FullName -notcontains 'windows/AudioSync.cs'){throw 'Missing sound timing source'}
         if($file.Name -match 'source' -and $z.Entries.FullName -notcontains 'windows/Transport.cs'){throw 'Missing transport source'}
@@ -23,7 +41,7 @@ foreach($file in Get-ChildItem dist/*.zip){
         if($file.Name -match 'source' -and $z.Entries.FullName -notcontains 'android/src/SplitSurface.java'){throw 'Missing split encoder'}
         if($file.Name -match 'source' -and $z.Entries.FullName -notcontains 'adaptive/audio/ResilientAudio.java'){throw 'Missing backup audio route'}
         if($file.Name -match 'source'){
-            foreach($required in 'windows/DropTarget.c','windows/DesktopInput.h','windows/Preedit.h','windows/CopyBack.h','windows/SelectRegion.h','adaptive/SelectionTransfer.java','adaptive/SelectionImage.java','tests/DesktopInput.c','tests/Clipboard.c','adaptive/DropInput.java','tests/DropEditor.java','windows/FileTransfer.cs','windows/FilePanel.cs','windows/PhoneDrag.cs','adaptive/FilesBridge.java','adaptive/ClockBridge.java','adaptive/audio/LanAudio.java','adaptive/ScreenGuard.java','adaptive/ScreenEncoding.java','adaptive/audio/PcmReader.java','adaptive/audio/SampleClock.java','adaptive/audio/AudioRecordReader.java','windows/Playout.c','windows/AudioRace.h','windows/Playout.h','windows/AudioDevice.c','windows/AudioDevice.h','windows/Viewport.h','windows/Presentation.h','windows/Rtx.h','windows/Rtx.c','tests/Rtx.c','scripts/rtx.ps1','windows/ScreenView.h','windows/Cadence.h','tests/Viewport.c','tests/ViewportCheck.cs','tests/viewport.py','tests/colors.py','windows/Continuity.h','tests/Continuity.c','tests/Endpoint.c','tests/endpoint.py','tests/MixerSource.java','tests/MixerMotion.java','tests/mixer.py','scripts/mixer-test.ps1','scripts/player.ps1'){
+            foreach($required in 'android/src/ChoiceRow.java','android/src/PanelSpec.java','android/res/drawable/devices.xml','android/res/drawable/scan.xml','windows/PairWindow.cs','windows/WirelessAdb.cs','windows/EngineProcesses.cs','tests/Pairing.cs','tests/Lifetime.cs','windows/DropTarget.c','windows/DesktopInput.h','windows/Preedit.h','windows/CopyBack.h','windows/SelectRegion.h','adaptive/SelectionTransfer.java','adaptive/SelectionImage.java','tests/DesktopInput.c','tests/Clipboard.c','adaptive/DropInput.java','tests/DropEditor.java','windows/FileTransfer.cs','windows/FilePanel.cs','windows/PhoneDrag.cs','adaptive/FilesBridge.java','adaptive/ClockBridge.java','adaptive/audio/LanAudio.java','adaptive/ScreenGuard.java','adaptive/ScreenEncoding.java','adaptive/audio/PcmReader.java','adaptive/audio/SampleClock.java','adaptive/audio/AudioRecordReader.java','windows/Playout.c','windows/AudioRace.h','windows/Playout.h','windows/AudioDevice.c','windows/AudioDevice.h','windows/Viewport.h','windows/Presentation.h','windows/Rtx.h','windows/Rtx.c','tests/Rtx.c','scripts/rtx.ps1','windows/ScreenView.h','windows/Cadence.h','tests/Viewport.c','tests/ViewportCheck.cs','tests/viewport.py','tests/colors.py','windows/Continuity.h','tests/Continuity.c','tests/Endpoint.c','tests/endpoint.py','tests/MixerSource.java','tests/MixerMotion.java','tests/mixer.py','scripts/mixer-test.ps1','scripts/player.ps1'){
                 if($z.Entries.FullName -notcontains $required){throw "Missing $required"}
             }
         }else{

@@ -130,10 +130,9 @@ partial class Receiver {
         }
     }
     StreamWriter mediaResponse;
-    public bool allowAdb;
     void AskForScreen(){
         detail="";activeSettings=sessionSettings.Share;resuming=false;shareDeadline=0;
-        busy=true;setup=false;
+        busy=true;
         int id=++generation;
         request=shareNonce=Guid.NewGuid().ToString("N");
         status="请在手机上确认屏幕共享";NotifySession();
@@ -225,7 +224,7 @@ partial class Receiver {
                 };
                 lock(this){
                     if(generation!=id)return;
-                    player=p;p.Start();
+                    processes.Start(p,false);player=p;
                     if(pcm!=null){
                         pcm.DisposeLocalCopyOfClientHandle();
                         soundPipe=pcm;soundNonce=a[3];soundReady=new TaskCompletionSource<bool>();

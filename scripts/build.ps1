@@ -26,7 +26,7 @@ if(!(Test-Path $player) -or !(Test-Path dist/MashiroCast/engine/AudioDevice.dll)
     (Get-FileHash $player).Hash -eq (Get-FileHash build/scrcpy-win64-v5.2/scrcpy.exe).Hash){& "$PSScriptRoot/player.ps1"}
 if(!$env:MC_SKIP_SERVER){& "$PSScriptRoot\server.ps1" -Sdk $Sdk -Jdk $Jdk}
 Invoke-Checked "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:dist\MashiroCast\engine\viewer.exe windows\Viewer.cs windows\AudioSync.cs
-Invoke-Checked "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:dist\MashiroCast\MashiroCast.exe windows\Core.cs windows\FileTransfer.cs windows\FilePanel.cs windows\PhoneDrag.cs windows\Transport.cs windows\ProjectionReceiver.cs windows\App.cs windows\Material.cs
+Invoke-Checked "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:winexe /platform:x64 /optimize+ /codepage:65001 /out:dist\MashiroCast\MashiroCast.exe windows\Core.cs windows\EngineProcesses.cs windows\WirelessAdb.cs windows\PairWindow.cs windows\FileTransfer.cs windows\FilePanel.cs windows\PhoneDrag.cs windows\Transport.cs windows\ProjectionReceiver.cs windows\App.cs windows\Material.cs
 $tmp='build\'+[guid]::NewGuid().ToString('N')
 New-Item -Type Directory "$tmp\classes","$tmp\generated"|Out-Null
 Invoke-Checked "$bt\aapt2.exe" compile --dir android\res -o "$tmp\res.zip"

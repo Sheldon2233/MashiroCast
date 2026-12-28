@@ -24,7 +24,7 @@ Copy-Item dist/MashiroCast/engine/*.dll build/latency -Force
 $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /define:TIMING /platform:x64 /optimize+ /codepage:65001 /out:build\latency\viewer.exe build\timed-viewer.cs build\timed-sync.cs
 if($LASTEXITCODE){throw 'Player build failed'}
-& $csc /nologo /target:exe /define:ISOLATED_TEST /platform:x64 /optimize+ /codepage:65001 /out:build\latency.exe windows\Core.cs windows\FileTransfer.cs windows\Transport.cs build\timed-receiver.cs tests\Latency.cs
+& $csc /nologo /target:exe /define:ISOLATED_TEST /platform:x64 /optimize+ /codepage:65001 /out:build\latency.exe windows\Core.cs windows\EngineProcesses.cs windows\WirelessAdb.cs windows\FileTransfer.cs windows\Transport.cs build\timed-receiver.cs tests\Latency.cs
 if($LASTEXITCODE){throw 'Test build failed'}
 $testArgs=@()
 if($Exclusive){$testArgs+='exclusive'}

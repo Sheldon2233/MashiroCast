@@ -120,10 +120,11 @@ static class StreamOptions {
 // Freeze both routes at the start gesture, including unsaved edits. No preference writes.
 sealed class CastSettings {
     public readonly string Share,Adb,Hint;
-    public CastSettings(string share,string adb,string hint=null){
+    public readonly bool RequireAdb;
+    public CastSettings(string share,string adb,string hint=null,bool requireAdb=false){
         if(!StreamOptions.Valid(share)||!StreamOptions.Valid(adb)||adb.Split(',').Length!=8)
             throw new ArgumentException("Invalid stream settings");
-        Share=share;Adb=adb;Hint=hint;
+        Share=share;Adb=adb;Hint=hint;RequireAdb=requireAdb;
     }
 }
 partial class Receiver : IDisposable {
@@ -177,6 +178,11 @@ partial class Receiver : IDisposable {
         }
         Save();
     }
+    internal void StoreDrafts(CastSettings draft){
+        string previousShare=config,previousAdb=adbConfig;
+        try{config=draft.Share;adbConfig=draft.Adb;Save();}
+        catch{config=previousShare;adbConfig=previousAdb;throw;}
+    }
     string hardwareChoice="h265";
     public string config=StreamOptions.DefaultShare, name="", ip="", pending="", candidate="", status="等待手机打开 MashiroCast";
     public string trusted="", pendingKey="", pendingIP="";
@@ -200,7 +206,8 @@ partial class Receiver : IDisposable {
         Phone p;
         if(running||busy||!phones.TryGetValue(id,out p)||!p.Here||(!p.Paired&&!approve))return false;
         if(id!=trusted){
-            allowAdb=false;manual="";hardwareChoice="h265";setup=false;
+            if(trusted!="")CancelPairing();
+            NeedsAdbPort=false;hardwareChoice="h265";
             adbConfig=StreamOptions.WithoutSwitch(adbConfig);
         }
         trusted=id;name=p.Name;ip=p.Host;seen=p.Last;
@@ -222,9 +229,9 @@ partial class Receiver : IDisposable {
         }
         return "WAIT\t"+p.Code;
     }
-    public bool busy, setup, running;
-    public string manual="";
+    public bool busy, running;
     public readonly string dir, engine;
+    readonly EngineProcesses processes=new EngineProcesses();
     volatile bool quit;
     TcpListener tcp;
     UdpClient udp;
@@ -376,7 +383,7 @@ partial class Receiver : IDisposable {
         if(!Online&&!running&&!busy&&status=="等待手机打开 MashiroCast")status="已配对，随时可以投屏";
         seen=DateTime.UtcNow;
         phones[trusted].Last=seen;
-        if(ip!=host||name!=phone){if(ip!=host){manual="";if(!running&&!busy)status="已配对，随时可以投屏";}ip=host;name=phone;Save();}
+        if(ip!=host||name!=phone){if(ip!=host){if(!running&&!busy)status="已配对，随时可以投屏";}ip=host;name=phone;Save();}
         bool common=a[2]=="SAVE_ADB"||a[2]=="SAVE_SHARE";
         bool setting=common||a[2]=="SET_ADB"||a[2]=="SET_SHARE";
         bool v3=a[3].StartsWith("V3:")&&!setting;
@@ -385,8 +392,9 @@ partial class Receiver : IDisposable {
             var fields=a[3].Split(':');
             if(fields.Length<2||!(fields[1]=="h264"||fields[1]=="h265"||fields[1]=="av1"))return "INVALID";
             if(a[2]=="START3"||a[2]=="TOGGLE3"){
-                if(fields.Length!=4)return "INVALID";
-                try{incoming=new CastSettings(fields[2],fields[3],fields[1]);}
+                bool adbOnly=fields.Length==5&&fields[4]=="ADB";
+                if(fields.Length!=4&&!adbOnly)return "INVALID";
+                try{incoming=new CastSettings(fields[2],fields[3],fields[1],adbOnly);}
                 catch(ArgumentException){return "INVALID";}
             }else if(fields.Length!=2)return "INVALID";
             hardwareChoice=fields[1];
@@ -435,16 +443,17 @@ partial class Receiver : IDisposable {
             extra+="\t"+(active?SessionProfile(false):"")+"\t"+(active?SessionProfile(true):"");
         }
         if(a[2]=="SHARE_SOUND"&&request!=""&&a[3]==request+":1")extra+="\tAUDIO4";
-        return "OK\t"+config+"\t"+(resuming||retryUntil!=0?"RETRY":request!=""?"ASK-"+request:running?"LIVE":busy?"STARTING":setup?"PAIR":"IDLE")+"\t"+(running&&detail!=""?detail+"  /  ":"")+status+extra;
+        return "OK\t"+config+"\t"+(resuming||retryUntil!=0?"RETRY":request!=""?"ASK-"+request:running?"LIVE":busy?"STARTING":"IDLE")+"\t"+(running&&detail!=""?detail+"  /  ":"")+status+extra;
     }
     public void Approve(){
         if(pendingKey==""||(DateTime.UtcNow-offered).TotalSeconds>5)return;
         SelectPhone(pendingKey,true);
     }
     public void Forget(){
-        phones.Remove(trusted);Stop();seen=DateTime.MinValue;allowAdb=false;hardwareChoice="h265";adbConfig=StreamOptions.WithoutSwitch(adbConfig);trusted=name=ip=pending=pendingKey=manual="";setup=false;Save();status="等待手机打开 MashiroCast";
+        phones.Remove(trusted);Stop();seen=DateTime.MinValue;recentUntil=0;NeedsAdbPort=false;hardwareChoice="h265";adbConfig=StreamOptions.WithoutSwitch(adbConfig);trusted=name=ip=pending=pendingKey="";Save();status="等待手机打开 MashiroCast";
     }
     public void Stop(){
+        CancelPairing();
         if(files!=null){files.Dispose();files=null;}
         generation++;sessionSettings=null;activeAdb=activeSettings=null;
         fallbackNotice=audioNotice=streamSize=streamFormat=soundStats=detail="";
@@ -459,71 +468,61 @@ partial class Receiver : IDisposable {
         player=null;status="已停止投屏";NotifySession();
     }
     ProcessStartInfo Info(string file,string args){
-        return new ProcessStartInfo(Path.Combine(engine,file+".exe"),args){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=engine,RedirectStandardError=true};
+        var start=new ProcessStartInfo(Path.Combine(engine,file+".exe"),args){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=engine,RedirectStandardError=true};
+        if(file=="adb"||file=="scrcpy")processes.Configure(start,quit);
+        return start;
     }
-    string Adb(string args,string input=null){
+    string Adb(string args){
         var p=Info("adb",args);p.RedirectStandardInput=true;p.RedirectStandardOutput=true;
-        using(var proc=Process.Start(p)){
+        using(var proc=new Process{StartInfo=p}){
+            processes.Start(proc);
             var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();
-            if(input!=null)proc.StandardInput.WriteLine(input);proc.StandardInput.Close();
-            if(!proc.WaitForExit(args.StartsWith("pair ")?12000:3000)){proc.Kill();throw new IOException("无线调试超时，请检查手机");}
+            proc.StandardInput.Close();
+            if(!proc.WaitForExit(3000)){proc.Kill();throw new IOException("无线调试超时，请检查手机");}
             return stdout.Result+stderr.Result;
         }
     }
-    public static bool PortOK(string s){ushort n;return Regex.IsMatch(s,"^[0-9]{1,5}$")&&UInt16.TryParse(s,out n)&&n>0;}
-    public static string Endpoint(string list,string host,string type){
-        foreach(string line in list.Split('\n')){
-            if(!line.Contains("_adb-tls-"+type+"._tcp"))continue;
-            var m=Regex.Match(line,@"(?:^|\s)"+Regex.Escape(host)+@":(\d+)(?:\s|$)");
-            if(m.Success&&PortOK(m.Groups[1].Value))return m.Groups[1].Value;
-        }
-        return "";
-    }
-    public void Pair(string port,string code,CastSettings snapshot=null){
-        if(DesktopBlocked||!allowAdb||busy||running||trusted==""||!Regex.IsMatch(code,"^[0-9]{6}$")||(port!=""&&!PortOK(port)))return;
-        snapshot=snapshot??SavedSettings();int id=++generation;string host=ip;busy=true;status="正在配对无线调试…";
-        Task.Run(()=>{
-            try{
-                if(port=="")port=Endpoint(Adb("mdns services"),host,"pairing");
-                if(port=="")throw new IOException("请填写手机配对弹窗中的端口");
-                var result=Adb("pair "+host+":"+port,code);
-                if(!result.Contains("Successfully paired"))throw new IOException("配对失败，请核对配对端口和新配对码");
-                Thread.Sleep(1400);
-                lock(this){if(id!=generation)return;busy=false;setup=false;Cast(false,snapshot);}
-            }catch(Exception e){Failed(id,e.Message,true);}
-        });
-    }
-    void Failed(int id,string msg,bool pair){
-        lock(this){if(id!=generation)return;player=null;busy=running=false;setup=pair;status=msg.Replace('\n',' ').Replace('\r',' ').Replace('\t',' ');}
-    }
-    string Find(string host,string port){
+    string Find(string host,string port,CancellationToken cancel=default(CancellationToken)){
+        Func<string,string> run=args=>cancel.CanBeCanceled?PairCommand(args,null,cancel,null):Adb(args);
         if(Wired(host)){
             string serial=host.Substring(4);
-            return SafeSerial(serial)&&serial==cableSerial&&Adb("-s "+serial+" get-state").Trim()=="device"?serial:null;
+            return SafeSerial(serial)&&serial==cableSerial&&run("-s "+serial+" get-state").Trim()=="device"?serial:null;
         }
-        var list=Adb("devices -l");
-        var match=Regex.Match(list,@"(?m)^"+Regex.Escape(host)+@":(\d+)\s+device\b");
-        if(match.Success&&port=="")return host+":"+match.Groups[1].Value;
+        if(!PhoneAddress(host))return null;
+        var list=run("devices -l");
+        var match=Regex.Match(list,@"(?m)^"+Regex.Escape(host)+@":([0-9]+)\s+device\b");
+        if(match.Success&&PortOK(match.Groups[1].Value)&&(port==""||port==match.Groups[1].Value))
+            return host+":"+match.Groups[1].Value;
         if(port==""){
-            var services=Adb("mdns services");
+            var services=MdnsServices(run);
             port=Endpoint(services,host,"connect");
             if(port==""){
+                string service=WirelessSerial(list,host,run);
+                if(service!=null)return service;
+            }
+            if(port==""&&!cancel.CanBeCanceled){
                 // A freshly started adb daemon can still be resolving paired neighbors.
-                Thread.Sleep(550);
-                services=Adb("mdns services");
-                port=Endpoint(services,host,"connect");
-                if(port=="")return null;
+                lock(this)if(recentAddress==host&&Now()<recentUntil)port=recentPort;
+                if(port==""){
+                    Thread.Sleep(550);
+                    services=MdnsServices(run);
+                    port=Endpoint(services,host,"connect");
+                }
             }
-            foreach(string row in services.Split('\n')){
-                if(Endpoint(row,host,"connect")!=port)continue;
-                var service=row.Trim().Split(' ','\t')[0]+"._adb-tls-connect._tcp";
-                if(Regex.IsMatch(service,@"^[a-zA-Z0-9._-]+$")&&Regex.IsMatch(list,@"(?m)^"+Regex.Escape(service)+@"\s+device\b"))return service;
-            }
+            if(port=="")return null;
+            string online=OnlineService(list,services,host,port);
+            if(online!=null)return online;
         }
         if(!PortOK(port))return null;
         var target=host+":"+port;
-        Adb("connect "+target);
-        return Adb("-s "+target+" get-state").Trim()=="device"?target:null;
+        try{
+            run("connect "+target);
+            if(run("-s "+target+" get-state").Trim()=="device")return target;
+        }catch(IOException){}catch(TimeoutException){}
+        // Auto-connect can win the race and register only the service serial,
+        // even after an explicit connect to the current IP and port.
+        var refreshed=run("devices -l");
+        return WirelessSerial(refreshed,host,run);
     }
     readonly System.Collections.Generic.Queue<int> recent=new System.Collections.Generic.Queue<int>(10);
     void Sample(int fps){
@@ -533,9 +532,16 @@ partial class Receiver : IDisposable {
     string Recent(){return recent.Count<2?"":" · 近 "+recent.Count+" 次均值 "+recent.Average().ToString("0.#")+" FPS";}
     public string route="自动选择投屏方式";
     internal Func<string,string,string> Locate=null;
+    internal bool NeedsAdbPort;
     void Share(int id,bool foundAdb){
         lock(this){
             if(id!=generation)return;
+            if(sessionSettings!=null&&sessionSettings.RequireAdb){
+                Stop();NeedsAdbPort=!foundAdb&&!Wired(ip);
+                status=foundAdb?"ADB 已连接，串流启动失败":
+                    Wired(ip)?"USB 调试未连接，请确认授权":"ADB 未连接，请查连接端口";
+                NotifySession();return;
+            }
             recent.Clear();player=null;running=false;streamSize=streamFormat=audioNotice="";route="系统共享";
             fallbackNotice=foundAdb?"ADB 串流启动失败，已切换到系统共享":"手机未开启 ADB 或未授权此电脑，已切换到系统共享";
             if(sessionSettings.Share.Split(',')[4]=="2")fallbackNotice=foundAdb?
@@ -546,20 +552,34 @@ partial class Receiver : IDisposable {
     }
     public void Cast(bool retry=false,CastSettings snapshot=null){
         if(quit||DesktopBlocked||busy||running||trusted==""||retry&&(retryUntil==0||AwaitingUnlock||RetryExpired()))return;
+        CancelPairing();
         if(!retry){
             soundStats=audioNotice="";sessionPlayback=playback;sessionSettings=snapshot??SavedSettings();
             ClearRetry();identity="";priorPort="";fallbackNotice="";
         }
         if(sessionSettings==null)return;
+        NeedsAdbPort=false;
+        bool adbOnly=sessionSettings.RequireAdb;
         Playback sync=sessionPlayback;
         bool foundAdb=false;
         streamSize=streamFormat="";activeAdb=null;
-        recent.Clear();detail="";int id=++generation;string host=ip,selected=sessionSettings.Adb,preferred=sessionSettings.Hint??(sessionSettings.Adb==adbConfig?hardwareChoice:"h265"),port=manual;manual="";
+        recent.Clear();detail="";int id=++generation;string host=ip,selected=sessionSettings.Adb,preferred=sessionSettings.Hint??(sessionSettings.Adb==adbConfig?hardwareChoice:"h265");
         if(retry&&SafeSerial(cableSerial)&&cableSerial==identity)host="USB:"+identity;
-        busy=true;setup=false;if(!retry){route="自动选择投屏方式";status="正在检查已授权的设备…";}NotifySession();
+        busy=true;if(!retry){route=adbOnly?(Wired(host)?"USB ADB":"无线 ADB"):"自动选择投屏方式";status="正在检查已授权的设备…";}NotifySession();
         Task.Run(()=>{
             try{
-                var serial=Locate==null?Find(host,port):Locate(host,port);
+                var serial=Locate==null?Find(host,""):Locate(host,"");
+                if(serial==null&&adbOnly&&!retry&&!Wired(host)&&Locate==null){
+                    for(int i=0;i<3&&serial==null;i++){
+                        Thread.Sleep(380*(i+1));
+                        lock(this){
+                            if(generation!=id)return;
+                            if(ip!=host){Stop();status="手机地址已变化，请重新连接";return;}
+                            status="等待无线 ADB 上线…";
+                        }
+                        serial=Find(host,"");
+                    }
+                }
                 if(serial==null&&retry&&Locate==null&&!Wired(host)&&priorHost==host&&PortOK(priorPort)&&identity!="")
                     serial=Find(host,priorPort);
                 if(serial==null){
@@ -689,7 +709,7 @@ partial class Receiver : IDisposable {
                         };
                         lock(this){
                             if(id!=generation)return;
-                            p.Start();player=p;
+                            processes.Start(p);player=p;
                             if(transfer!=null){
                                 transfer.Drop+=(source,path)=>{
                                     var notify=PlayerFile;
@@ -736,7 +756,17 @@ partial class Receiver : IDisposable {
             lock(this)if(retry||id==generation&&running)RetryAdb(id);else Share(id,foundAdb);
         });
     }
-    public void Dispose(){quit=true;if(cable!=null)cable.Stop();if(tcp!=null)tcp.Stop();if(udp!=null)udp.Close();lock(this)Stop();if(monitor!=null)monitor.Wait(1200);}
+    public void Dispose(){
+        quit=true;
+        try{
+            if(cable!=null)cable.Stop();
+            if(tcp!=null)tcp.Stop();
+            if(udp!=null)udp.Close();
+            lock(this)Stop();
+            // WatchCable removes only its own reverse mapping before ADB exits.
+            if(monitor!=null)monitor.Wait(800);
+        }finally{processes.Dispose();}
+    }
 }
 
 

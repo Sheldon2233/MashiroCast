@@ -95,6 +95,7 @@ sealed class PhoneFiles : IDisposable {
     readonly string serial,id=Guid.NewGuid().ToString("N");
     readonly AnonymousPipeServerStream events;
     readonly bool wired;
+    readonly int adbPort;
     readonly object guard=new object();
     TcpClient active;
     volatile bool closed;
@@ -110,6 +111,7 @@ sealed class PhoneFiles : IDisposable {
     }
     PhoneFiles(string serial,bool wired,ProcessStartInfo start){
         this.serial=serial;
+        adbPort=AdbPort(start);
         // Share ADB with video and uncompressed audio. Never queue a whole
         // file in adbd or make a burst after a scheduling pause.
         this.wired=wired;
@@ -175,9 +177,9 @@ sealed class PhoneFiles : IDisposable {
         stream.Write(data,0,data.Length);
         if(Encoding.ASCII.GetString(Exact(stream,4))!="OKAY")throw new IOException("ADB 文件连接不可用，请重新投屏");
     }
-    static int AdbPort(){
-        string s=Environment.GetEnvironmentVariable("ADB_SERVER_SOCKET")??"";
-        string port=Environment.GetEnvironmentVariable("ANDROID_ADB_SERVER_PORT");
+    static int AdbPort(ProcessStartInfo start){
+        string s=start.EnvironmentVariables["ADB_SERVER_SOCKET"]??"";
+        string port=start.EnvironmentVariables["ANDROID_ADB_SERVER_PORT"];
         if(s!=""){
             if(!s.StartsWith("tcp:localhost:")&&!s.StartsWith("tcp:127.0.0.1:")&&s.Split(':').Length!=2)
                 throw new IOException("文件互传仅支持本机 ADB 服务");
@@ -201,7 +203,7 @@ sealed class PhoneFiles : IDisposable {
             client.NoDelay=true;
             client.ReceiveTimeout=client.SendTimeout=20000;
             client.ReceiveBufferSize=client.SendBufferSize=65536;
-            client.Connect(IPAddress.Loopback,AdbPort());
+            client.Connect(IPAddress.Loopback,adbPort);
             var stream=client.GetStream();
             Adb(stream,"host:transport:"+serial);
             Adb(stream,"localabstract:mcf_"+id);

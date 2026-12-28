@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="300dp" android:height="208dp" android:viewportWidth="300" android:viewportHeight="208">
+ <path android:fillColor="#DFD0FA" android:pathData="M51,124 C21,69 82,18 144,14 C196,10 212,41 246,64 C303,102 263,185 195,191 C117,199 77,172 51,124Z"/>
+ <path android:fillColor="#D0BAF3" android:pathData="M45,170 C45,161 93,156 154,156 C220,156 269,162 269,170 C269,178 221,184 154,184 C95,184 45,178 45,170Z"/>
+ <path android:fillColor="#FAF7FF" android:strokeColor="#493478" android:strokeWidth="3.6" android:strokeLineJoin="round" android:pathData="M70,147 V58 Q70,48 81,48 H231 Q241,48 241,58 V147 Z"/>
+ <path android:fillColor="#795BB6" android:pathData="M79,57 H232 V141 H79Z"/>
+ <path android:fillColor="#997BD4" android:pathData="M79,115 C115,123 153,64 232,70 V141 H79Z"/>
+ <path android:fillColor="#C6AEEF" android:pathData="M79,111 C122,78 182,154 232,95 V141 H79Z"/>
+ <path android:fillColor="#EBE1FF" android:strokeColor="#493478" android:strokeLineJoin="round" android:strokeWidth="3.6" android:pathData="M52,148 H259 Q259,161 244,161 H67 Q52,161 52,148Z"/>
+ <path android:strokeColor="#493478" android:strokeLineCap="round" android:strokeWidth="3.6" android:pathData="M141,151 H170"/>
+ <path android:fillColor="#FFFFFF" android:pathData="M160,77 A22,22 0,1 0,160.1 77"/>
+ <path android:strokeColor="#54398C" android:strokeLineCap="round" android:strokeWidth="3" android:pathData="M148,96 Q160,84 172,96 M153,101 Q160,94 167,101 M158,106 Q160,104 162,106"/>
+ <path android:fillColor="#FDFBFF" android:strokeColor="#493478" android:strokeWidth="3.6" android:pathData="M50,95 Q50,87 58,87 H89 Q97,87 97,95 V165 Q97,173 89,173 H58 Q50,173 50,165Z"/>
+ <path android:fillColor="#B4DEDA" android:pathData="M55,98 H92 V158 H55 Z"/>
+ <path android:fillColor="#76B5B0" android:pathData="M55,145 Q75,143 92,116 V158 H55Z"/>
+ <path android:strokeColor="#493478" android:strokeLineCap="round" android:strokeWidth="2.7" android:pathData="M69,93 H78 M68,165 H79"/>
+ <path android:strokeColor="#7859A9" android:strokeWidth="3.1" android:strokeLineCap="round" android:pathData="M102,92 Q122,92 122,112 M102,101 Q113,101 113,112 M250,37 H266 M258,29 V45 M31,66 H41 M36,61 V71"/>
+ <path android:fillColor="#6D50A2" android:pathData="M271,123 a3.4,3.4 0,1 0,0.1 0 M62,31 a3.4,3.4 0,1 0,0.1 0"/>
+</vector>

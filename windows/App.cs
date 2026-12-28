@@ -6,8 +6,8 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
-[assembly:System.Reflection.AssemblyVersion("0.28.0.0")]
-[assembly:System.Reflection.AssemblyFileVersion("0.28.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.31.0.0")]
+[assembly:System.Reflection.AssemblyFileVersion("0.31.0.0")]
 class App:Form,IMessageFilter {
     static readonly System.Drawing.Text.PrivateFontCollection faces=new System.Drawing.Text.PrivateFontCollection();
     internal static readonly FontFamily uiFont=LoadTypeface();
@@ -21,7 +21,7 @@ class App:Form,IMessageFilter {
     }
     Receiver r;
     Label device,hint,state,notice,mode;
-    Button connect,pair,forget,devices,playbackButton;
+    Button connect,pair,devices,playbackButton;
     readonly OptionWheel[] options=new OptionWheel[9];
     string[] values;
     CheckBox[] toggles=new CheckBox[4];
@@ -45,7 +45,7 @@ class App:Form,IMessageFilter {
     public CastSettings Snapshot(){
         if(liveValue!=null&&r.sessionSettings!=null)return new CastSettings(r.SessionProfile(false),r.SessionProfile(true));
         return new CastSettings(StreamOptions.WithAudio(selectedProfile==0?Values():drafts[0]??r.config,Sound),
-                                StreamOptions.WithAudio(selectedProfile==1?Values():drafts[1]??r.adbConfig,Sound));
+                                StreamOptions.WithAudio(selectedProfile==1?Values():drafts[1]??r.adbConfig,Sound),null,selectedProfile==1);
     }
     Label profileSize;
     readonly Button[] profiles=new Button[2];
@@ -55,7 +55,7 @@ class App:Form,IMessageFilter {
     string liveValue;
     int previousProfile;
     bool editNext;
-    Button undo,save;
+    Button undo,save,moreOptions,backToHome;
     Label heading,tip;
     Card settingsSheet;
     string Current { get {return r.Profile(selectedProfile==1);} }
@@ -74,7 +74,7 @@ class App:Form,IMessageFilter {
                         reopen.Set();
                         // When a tray exit races a new launch, take over after the old
                         // receiver releases its sockets instead of dropping the launch.
-                        if(!mutex.WaitOne(1450))return;
+                        if(!mutex.WaitOne(2600))return;
                     }
                 }
                 catch(System.Threading.AbandonedMutexException){} // Ownership transfers on an unclean exit.
@@ -243,7 +243,7 @@ class App:Form,IMessageFilter {
         b.Click+=(a,e)=>click();p.Controls.Add(b);return b;
     }
     public App(Receiver receiver){
-        DoubleBuffered=true;r=receiver;Init(this,"MashiroCast",548,808);
+        DoubleBuffered=true;r=receiver;Init(this,"MashiroCast",548,628);
         Controls.Add(new Mark{Bounds=new Rectangle(24,19,32,32)});
         L(this,"MashiroCast",66,12,240,44,17,true);
         var machine=L(this,Environment.MachineName,300,15,224,38,10);machine.TextAlign=ContentAlignment.MiddleRight;machine.ForeColor=M.Sub;
@@ -252,7 +252,7 @@ class App:Form,IMessageFilter {
         device=new InkLabel{Bounds=new Rectangle(86,6,248,36),Font=new Font(uiFont,14,FontStyle.Bold),ForeColor=M.Deep};
         top.Controls.Add(device);
         hint=L(top,"",86,41,248,25,10);hint.ForeColor=M.Sub;
-        state=L(top,"",86,66,248,30,10);
+        state=L(top,"",86,66,248,32,11,true);state.ForeColor=M.Deep;
         var statusTip=new ToolTip();Disposed+=(s,e)=>statusTip.Dispose();
         foreach(var l in new[]{device,hint,state})l.TextChanged+=(s,e)=>statusTip.SetToolTip(l,l.Text);
         connect=B(top,"连接",344,31,146,46,()=>{lock(r){
@@ -262,7 +262,7 @@ class App:Form,IMessageFilter {
                 if(r.running||r.busy)r.Stop();else if(r.Online)r.Cast(false,Snapshot());
             }
         }},true);
-        devices=B(this,"切换手机",20,180,128,40,()=>{
+        devices=B(this,"切换手机",20,184,136,44,()=>{
             var session=ActiveFiles();
             if(session!=null)OpenFiles(session,null);
             else if(!r.running&&!r.busy)ShowPhones();
@@ -270,56 +270,73 @@ class App:Form,IMessageFilter {
         devices.BackColor=M.Tonal;devices.ForeColor=M.Deep;
         devices.MouseEnter+=(s,e)=>statusTip.SetToolTip(devices,ActiveFiles()==null?"选择要投屏的手机":
             "选中手机内容，按 Ctrl+C 复制到电脑。按住 Ctrl 拖动可框选图片。\n点击输入框，用电脑输入法打字或按 Ctrl+V 粘贴。\n也可拖放文件，按 Ctrl+Shift+F 打开文件互传。");
-        mode=L(this,"",154,180,116,40,9);mode.ForeColor=M.Sub;
-        pair=B(this,"无线调试配对",271,180,136,40,OpenSetup);
-        forget=B(this,"忘记设备",414,180,114,40,()=>{if(SurfaceDialog.Ask(this,"忘记设备","只移除 "+r.name+" 的配对记录。系统无线调试请在手机中单独撤销。",true))lock(r)r.Forget();});
-        heading=L(this,"串流设置",25,232,194,44,15,true);
-        heading.Click+=(s,e)=>{if(editNext){editNext=false;UpdateView();}};
+        mode=L(this,"",356,184,166,44,10);mode.ForeColor=M.Sub;mode.TextAlign=ContentAlignment.MiddleRight;
+        pair=B(this,"无线 ADB 配对",168,184,184,44,OpenSetup);
+        ((Pill)pair).ScanIcon=true;pair.BackColor=M.Tonal;pair.ForeColor=M.Deep;
+        statusTip.SetToolTip(pair,"普通投屏无需扫码。首次使用无线调试时，在这里扫码或输入六位码。");
+        heading=L(this,"连接方式",25,240,194,44,14,true);
         for(int i=0;i<2;i++){
             int k=i;
-            profiles[i]=B(this,i==0?"系统共享":"ADB",224+152*i,232,152,44,()=>{lock(r)SwitchProfile(k);});
+            profiles[i]=B(this,i==0?"自动":"ADB",224+152*i,240,152,44,()=>{lock(r)SwitchProfile(k);});
             ((Pill)profiles[i]).Segment=i==0?-1:1;
             profiles[i].AccessibleName=profiles[i].Text+"参数";
+            statusTip.SetToolTip(profiles[i],i==0?"优先使用已授权的 ADB 和它的参数，当前页设置用于系统共享。":"只通过 ADB 连接，使用这组参数。");
         }
-        var sheet=settingsSheet=Sheet(this,20,290,508,388,M.Sheet);
-        profileSize=L(sheet,"",22,10,275,32,12,true);
-        tip=L(sheet,"拖动或滚轮调节",293,10,193,32,10);tip.ForeColor=M.Sub;tip.TextAlign=ContentAlignment.MiddleRight;
-        statusTip.SetToolTip(tip,"在投屏窗口按 Ctrl + 滚轮缩放，Ctrl + 0 看全图，Ctrl + 1 恢复自动铺满。");
-        quality=new QualityBar{Bounds=new Rectangle(16,45,476,59),BackColor=M.Sheet,Font=new Font(uiFont,10)};
+        var sheet=settingsSheet=Sheet(this,20,294,508,264,M.Sheet);
+        profileSize=L(sheet,"",188,12,294,36,12,true);
+        profileSize.TextAlign=ContentAlignment.MiddleRight;
+        tip=L(sheet,"画质",24,12,134,36,11,true);tip.ForeColor=M.Sub;
+        statusTip.SetToolTip(tip,"在投屏窗口按 Ctrl + 滚轮缩放，Ctrl + 0 看全图。");
+        quality=new QualityBar{Bounds=new Rectangle(16,44,476,72),BackColor=M.Sheet,Font=new Font(uiFont,11)};
         quality.Changed=k=>{
             Array.Copy(StreamOptions.Levels[k].Split(','),0,values,0,4);
             LoadOptions(string.Join(",",values));Dirty();
         };
         sheet.Controls.Add(quality);
-        for(int j=0;j<2;j++){
-            var strip=new Panel{Bounds=new Rectangle(16,110+j*119,476,108),BackColor=M.Sheet};
-            reels[j]=strip;sheet.Controls.Add(strip);
-            strip.Layout+=(s,e)=>ArrangeWheels(strip);
-        }
+        reels[0]=new Panel{Bounds=new Rectangle(16,120,476,72),BackColor=M.Sheet};
+        reels[1]=new Panel{Bounds=new Rectangle(16,6,476,252),BackColor=M.Sheet,Visible=false};
+        foreach(var strip in reels)sheet.Controls.Add(strip);
         for(int i=1;i<=3;i++){
             int k=i;
             var items=StreamOptions.Choices[k];
-            AddWheel(0,k,new[]{"","帧率","带宽上限","编码"}[k],items.Select(v=>Display(k,v)).ToArray(),n=>{values[k]=items[n];Dirty();});
+            AddChoice(k,new[]{"","帧率","带宽","编码"}[k],items.Select(v=>Display(k,v)).ToArray(),n=>{values[k]=items[n];Dirty();});
         }
-        AddWheel(1,4,"声音",new[]{"仅手机","双端播放","仅电脑"},n=>{
-            audioDraft=n.ToString();Dirty();if(n==2)notice.Text="仅电脑需已授权 ADB，系统共享时手机仍会出声";
-        });
-        AddWheel(1,6,"显示模式",WindowsModes,n=>{values[6]=n.ToString();Dirty();});
-        AddWheel(1,8,"画面分区",modeNames,n=>{Array.Resize(ref values,9);values[8]=modeCodes[n];Dirty();});
+        AddChoice(4,"声音",new[]{"仅手机","双端播放","仅电脑"},n=>{audioDraft=n.ToString();Dirty();});
+        var audioHelp=L(reels[0],"仅电脑播放需连接 ADB",0,48,476,24,9);
+        audioHelp.TextAlign=ContentAlignment.MiddleCenter;audioHelp.ForeColor=M.Sub;
+        options[4].AccessibleDescription=audioHelp.Text;
+        AddChoice(6,"显示",WindowsModes,n=>{values[6]=n.ToString();Dirty();});
+        AddChoice(8,"分区",modeNames,n=>{Array.Resize(ref values,9);values[8]=modeCodes[n];Dirty();});
         foreach(int i in new[]{1,3}){
-            var t=new Slider{Text=i==1?"反控":"置顶",Bounds=new Rectangle(i==1?24:276,340,208,42)};
-            t.CheckedChanged+=(s,e)=>Dirty();sheet.Controls.Add(t);toggles[i]=t;
+            var t=new Slider{Text=i==1?"反控":"置顶",Bounds=new Rectangle(i==1?4:253,211,216,40)};
+            t.CheckedChanged+=(s,e)=>Dirty();reels[1].Controls.Add(t);toggles[i]=t;
         }
+        moreOptions=B(sheet,"更多设置",16,198,232,48,()=>ExpandSettings(true));
+        moreOptions.BackColor=M.Tonal;moreOptions.ForeColor=M.Deep;
+        playbackButton=B(sheet,r.playback.Label,260,198,232,48,PlaybackSettings);
+        playbackButton.BackColor=M.Tonal;playbackButton.ForeColor=M.Deep;
+        backToHome=B(this,"返回主页",20,240,164,44,()=>ExpandSettings(false));
+        backToHome.BackColor=M.Tonal;backToHome.Visible=false;
         Application.AddMessageFilter(this);
         Disposed+=(s,e)=>Application.RemoveMessageFilter(this);
-        notice=L(this,"",26,681,495,32,10);notice.ForeColor=M.Sub;
+        notice=L(this,"",24,568,244,44,10);notice.ForeColor=M.Sub;
         notice.TextChanged+=(s,e)=>statusTip.SetToolTip(notice,notice.Text);
 
-        undo=B(this,"撤销",20,719,116,48,()=>{lock(r){audioDraft=null;RefreshOptions();}});
-        save=B(this,"保存并同步",148,719,380,48,()=>{lock(r){
-            if(liveValue!=null){editNext=true;UpdateView();return;}
-            r.StoreProfile(selectedProfile==1,Values(),true);audioDraft=null;RefreshOptions();notice.Text=profiles[selectedProfile].Text+"已保存 · 下次连接生效";}},true);
-
+        undo=B(this,"撤销更改",274,568,108,44,()=>{lock(r){
+            if(editNext){editNext=false;UpdateView();return;}
+            audioDraft=drafts[0]=drafts[1]=null;RefreshOptions();
+        }});
+        undo.BackColor=M.Tonal;undo.ForeColor=M.Deep;
+        save=B(this,"保存设置",392,568,136,44,()=>{
+            try{
+                lock(r){
+                    if(liveValue!=null){editNext=true;UpdateView();return;}
+                    r.StoreDrafts(Snapshot());
+                    audioDraft=drafts[0]=drafts[1]=null;RefreshOptions();
+                }
+            }catch(IOException){SurfaceDialog.Ask(this,"未能保存","请检查本机存储空间后重试。");}
+            catch(UnauthorizedAccessException){SurfaceDialog.Ask(this,"未能保存","请检查设置目录的写入权限。");}
+        },true);
         save.Font=new Font(Font.FontFamily,11,FontStyle.Bold);
         connect.Font=new Font(Font.FontFamily,11,FontStyle.Bold);
         foreach(var t in toggles)if(t!=null)t.Font=new Font(Font.FontFamily,11);
@@ -329,8 +346,8 @@ class App:Form,IMessageFilter {
             .SelectMany(n=>n.GetIPProperties().UnicastAddresses).Select(a=>a.Address)
             .Where(a=>a.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a)&&Receiver.Local(a))
             .Select(a=>a.ToString()).Distinct().ToArray();
-        var help=L(this,addresses.Length==0?"请连接可信局域网":"本机 IP   "+addresses[0]+(addresses.Length>1?"  …":""),26,769,295,28,10);
-        playbackButton=B(this,r.playback.Label,330,768,198,30,PlaybackSettings);
+        var help=mode;
+        statusTip.SetToolTip(help,addresses.Length==0?"请连接可信局域网":"查看本机 IP 地址");
         help.ForeColor=M.Sub;help.Cursor=Cursors.Hand;
         help.Click+=(s,e)=>SurfaceDialog.Ask(this,"电脑局域网地址","手机搜索不到时，点「指定电脑」并输入同网段的地址。\n\n"+string.Join("\n",addresses));
         Shown+=(s,e)=>{
@@ -385,15 +402,12 @@ class App:Form,IMessageFilter {
             d.ShowDialog(this);
         }
     }
-    bool AdbAllowed(){
-        if(r.allowAdb)return true;
-        r.allowAdb=SurfaceDialog.Ask(this,"无线调试配对","配对后，电脑可通过 ADB 访问手机。请只在自己的设备和可信网络上操作。继续手动配对？",true);
-        return r.allowAdb;
-    }
     void OpenSetup(){
-        if(!AdbAllowed())return;
         if(wizard!=null&&!wizard.IsDisposed){wizard.Activate();return;}
-        wizard=new Setup(r,Snapshot);wizard.Show(this);
+        lock(r)if(r.running||r.busy||r.DesktopBlocked)return;
+        wizard=new Setup(r,Snapshot);
+        wizard.FormClosed+=(s,e)=>{if(wizard==s)wizard=null;};
+        wizard.Show(this);
     }
     void ShowPhones(){
         Receiver.Phone[] entries;
@@ -418,7 +432,18 @@ class App:Form,IMessageFilter {
                 b.Enabled=entry.Here;b.BackColor=key==r.trusted?M.Tonal:M.Surface;b.ForeColor=M.Deep;
                 y+=78;
             }
-            d.CancelButton=B(d,"关闭",272,348,104,42,()=>d.DialogResult=DialogResult.Cancel);
+            string selected=r.trusted;
+            if(selected!=""){
+                B(d,"忘记当前手机",18,348,186,44,()=>{
+                    if(!SurfaceDialog.Ask(d,"忘记这台手机？","移除 "+r.name+" 的投屏配对记录。系统调试授权请在手机单独撤销。",true))return;
+                    lock(r){
+                        if(r.busy||r.running||r.trusted!=selected)return;
+                        r.Forget();audioDraft=drafts[0]=drafts[1]=null;RefreshOptions();
+                    }
+                    d.DialogResult=DialogResult.OK;
+                });
+            }
+            d.CancelButton=B(d,"关闭",272,348,104,44,()=>d.DialogResult=DialogResult.Cancel);
             d.ShowDialog(this);
         }
         UpdateView();
@@ -434,7 +459,7 @@ class App:Form,IMessageFilter {
     void RefreshOptions(){
         drafts[selectedProfile]=null;
         DisplayProfile(Current);
-        notice.Text=selectedProfile==1?"USB / 无线 ADB · D3D11 硬解，自动音画同步":"系统共享 · 根据网络自动调整码率";
+        UpdateActions();
     }
     void DisplayProfile(string profile){
         for(int i=0;i<2;i++){
@@ -452,16 +477,21 @@ class App:Form,IMessageFilter {
     }
     static readonly string[] modeCodes={"0","1","2","4"};
     static readonly string[] modeNames={"自动分区","仅单路","双路分区","四路硬编"};
-    void AddWheel(int row,int k,string label,string[] items,Action<int> changed){
-        var w=new OptionWheel(label,items,changed,k==1){BackColor=M.Sheet,Name="wheel"+k};
-        options[k]=w;reels[row].Controls.Add(w);
+    void AddChoice(int k,string label,string[] items,Action<int> changed){
+        var row=new OptionWheel(label,items,changed,k==1){BackColor=M.Sheet,Name="wheel"+k,
+            Segments=true,Cursor=Cursors.Hand,AccessibleRole=AccessibleRole.Grouping};
+        options[k]=row;
+        int position=Array.IndexOf(new[]{1,2,3,6,8},k);
+        row.Bounds=k==4?new Rectangle(0,0,476,48):new Rectangle(0,position*42,476,40);
+        reels[k==4?0:1].Controls.Add(row);
     }
-    void ArrangeWheels(Panel strip){
-        int count=strip==reels[1]&&selectedProfile==1?2:3;
-        for(int i=0;i<Math.Min(count,strip.Controls.Count);i++){
-            int left=strip.Width*i/count;
-            strip.Controls[i].Bounds=new Rectangle(left,0,strip.Width*(i+1)/count-left,strip.Height);
-        }
+    void ExpandSettings(bool open){
+        SuspendLayout();settingsSheet.SuspendLayout();
+        heading.Visible=tip.Visible=profileSize.Visible=quality.Visible=moreOptions.Visible=playbackButton.Visible=reels[0].Visible=!open;
+        reels[1].Visible=backToHome.Visible=open;
+        if(open)reels[1].BringToFront();
+        settingsSheet.ResumeLayout();ResumeLayout();
+        (open?(Control)backToHome:moreOptions).Focus();
     }
     string Values(){
         for(int i=1;i<4;i++)if(i!=2)values[4+i]=toggles[i].Checked?"1":"0";
@@ -470,7 +500,7 @@ class App:Form,IMessageFilter {
     void LoadOptions(string value){
         loading=true;values=value.Split(',');
         options[8].Visible=selectedProfile==0;
-        foreach(var strip in reels)ArrangeWheels(strip);
+        profiles[0].Text=liveValue==null?"自动":"共享";
         options[8].Sync(values.Length==9?Array.IndexOf(modeCodes,values[8]):0);
         for(int i=1;i<=3;i++)options[i].Sync(Array.IndexOf(StreamOptions.Choices[i],values[i]));
         options[6].Sync(int.Parse(values[6]));
@@ -484,25 +514,56 @@ class App:Form,IMessageFilter {
         quality.SelectLevel(chosen);
     }
 
-    void Dirty(){if(loading)return;editing=true;Highlight(Values());notice.Text=values[1]=="120"?"目标 120 FPS · 本机发起时生效":"尚未保存 · 本机发起时使用当前设置";}
+    void UpdateActions(){
+        bool live=liveValue!=null;
+        if(live){
+            save.Text="设置下次投屏";save.Enabled=true;
+            save.BackColor=M.LiveBand;save.ForeColor=M.Live;
+            save.AccessibleDescription="显示正在使用的参数，修改只影响下一次连接";
+            return;
+        }
+        var draft=Snapshot();
+        // Older releases stored audio twice. Ignore an obsolete ADB copy when
+        // determining whether the user has edited anything.
+        bool changes=draft.Share!=r.config||draft.Adb!=StreamOptions.WithAudio(r.adbConfig,r.config.Split(',')[4]);
+        bool next=editNext&&r.sessionSettings!=null;
+        undo.Enabled=changes||next;undo.Text=next?"返回本次":"撤销更改";
+        save.Enabled=changes;
+        save.Text=changes?(next?"保存下次设置":"保存设置"):"已保存";
+        save.BackColor=changes?M.Accent:M.Line;save.ForeColor=changes?Color.White:M.Sub;
+        notice.ForeColor=changes?M.Accent:M.Sub;
+        undo.Visible=changes||next;
+        string message;
+        if(next)message=changes?"未保存 · 当前投屏不变":"下次连接时生效";
+        else if(changes)message="未保存 · 本机发起时使用";
+        else message="下次连接时生效";
+        notice.Text=message;
+        save.AccessibleDescription=message;
+    }
+    void Dirty(){
+        if(loading||liveValue!=null)return;
+        var value=Values();
+        editing=value!=StreamOptions.WithAudio(Current,Sound);
+        Highlight(value);UpdateActions();
+    }
     string displayedCode="";
-    bool shown;
     void QueueSessionRefresh(){
         if(IsDisposed||!IsHandleCreated)return;
         try{BeginInvoke(new Action(()=>{if(!IsDisposed)UpdateView();}));}
         catch(InvalidOperationException){} // window closed between check and dispatch
     }
     void SetReadOnly(bool live){
-        settingsSheet.Enabled=profiles[0].Enabled=profiles[1].Enabled=!live;
+        quality.Enabled=reels[0].Enabled=reels[1].Enabled=profiles[0].Enabled=profiles[1].Enabled=!live;
+        moreOptions.Text=live?"查看本次参数":"更多设置";
         foreach(var wheel in options)if(wheel!=null){wheel.Live=live;wheel.Invalidate();}
         profileSize.ForeColor=tip.ForeColor=live?M.Live:M.Deep;
         quality.Live=live;quality.Invalidate();
         foreach(var toggle in toggles)if(toggle!=null){((Slider)toggle).Live=live;toggle.Invalidate();}
         undo.Visible=!live;
-        int left=live?undo.Left:undo.Right+(int)Math.Round(undo.Width*12.0/116);
+        int left=live?undo.Left:undo.Right+(int)Math.Round(undo.Width*10.0/108);
         save.Bounds=Rectangle.FromLTRB(left,save.Top,save.Right,save.Bottom);
-        save.Text=live?"调整下次投屏":"保存并同步";
-        tip.Text=live?"Ctrl + 滚轮缩放画面":"拖动或滚轮调节";
+        if(live){save.Text="设置下次投屏";save.Enabled=true;save.BackColor=M.LiveBand;save.ForeColor=M.Live;}
+        tip.Text="画质";
     }
     void LeaveSession(){
         if(liveValue==null)return;
@@ -515,24 +576,27 @@ class App:Form,IMessageFilter {
     }
     void FollowSession(){
         var session=(r.running||r.busy)?r.sessionSettings:null;
-        if(session!=showing){showing=session;editNext=false;}
+        bool changed=session!=showing;
+        if(changed){showing=session;editNext=false;}
         bool live=session!=null&&!editNext;
         if(live&&liveValue==null){
             SetReadOnly(true);
             previousProfile=selectedProfile;
             drafts[selectedProfile]=editing?Values():null;
         }else if(!live)LeaveSession();
-        heading.Text=live?"本次投屏":editNext?"‹ 返回本次投屏":"串流设置";
-        heading.Cursor=editNext?Cursors.Hand:Cursors.Default;
+        heading.Text=live?"本次投屏":editNext?"下次投屏":"连接方式";
         heading.ForeColor=editNext?M.Accent:live?M.Live:M.Text;
-        if(!live)return;
+        if(!live){if(changed)UpdateActions();return;}
         int lane=r.route=="系统共享"?0:r.route.EndsWith("ADB")?1:selectedProfile;
         string profile=r.SessionProfile(lane==1);
         if(profile!=liveValue||selectedProfile!=lane){
             selectedProfile=lane;liveValue=profile;DisplayProfile(profile);
         }
-        notice.Text=r.AwaitingUnlock?"60 秒内解锁原手机可恢复投屏":r.busy&&r.fallbackNotice!=""?r.fallbackNotice:string.Join("  ·  ",new[]{r.audioNotice,r.streamSize,r.streamFormat,r.running&&r.status!="正在投屏"?r.status:r.route}
+        string summary=r.AwaitingUnlock?"60 秒内解锁原手机可恢复投屏":r.busy&&r.fallbackNotice!=""?r.fallbackNotice:string.Join("  ·  ",new[]{r.audioNotice,r.streamSize,r.streamFormat,r.running&&r.status!="正在投屏"?r.status:r.route}
             .Where(s=>!string.IsNullOrEmpty(s)));
+        notice.ForeColor=M.Live;
+        notice.Text=r.AwaitingUnlock||r.fallbackNotice!=""||r.audioNotice!=""?summary:"本次只读 · 下次连接生效";
+        notice.AccessibleDescription=summary;
     }
     void UpdateView(){
         lock(r){
@@ -555,57 +619,20 @@ class App:Form,IMessageFilter {
             displayedPhone=r.trusted;displayedPair=incoming?r.pendingKey:"";displayedCode=incoming?r.pending:"";
             devices.Enabled=transfer!=null||!r.busy&&!r.running;
             devices.Text=transfer!=null?"文件互传":r.Phones().Any(p=>!p.Paired&&p.Here)&&known?"新手机配对":"切换手机";
-            device.Text=selected?r.name:incoming?r.candidate:"等待设备";
-            hint.Text=r.AwaitingUnlock?r.route+"   ·   已停止传输":selected?(r.Online||r.running?"在线   ·   ":"应用离线   ·   ")+(Receiver.Wired(r.ip)?"USB":r.ip):incoming?"请核对手机上的代码   "+r.pending+"   ·   "+(Receiver.Wired(r.pendingIP)?"USB":r.pendingIP):"在同一局域网打开手机端 MashiroCast";
-            state.Text=incoming?"请确认两端代码一致":r.running?"正在投屏":selected?r.status:"等待连接请求";
+            device.Text=selected?r.name:incoming?r.candidate:"等待手机连接";
+            hint.Text=r.AwaitingUnlock?r.route+"   ·   已停止传输":selected?(r.Online||r.running?"在线   ·   ":"应用离线   ·   ")+(Receiver.Wired(r.ip)?"USB":r.ip):incoming?"核对手机上的八位代码":"请在同一网络打开手机端";
+            state.Text=incoming?r.pending:r.running?"正在投屏":selected?r.status:"普通投屏无需扫码";
             connect.Enabled=!r.DesktopBlocked&&(incoming||r.running||r.busy||r.Online);
             connect.Text=incoming?"允许配对":r.running?"停止投屏":r.AwaitingUnlock?"取消恢复":r.busy?"取消":"连接投屏";
             string active=r.busy||r.running?r.route:"";
             FollowSession();
-            if(liveValue!=null)tip.Text=transfer==null?"Ctrl + 滚轮缩放画面":"Ctrl+C 复制 · Ctrl+V 粘贴";
-            mode.Text=active==""?"自动通道":active;pair.Enabled=selected&&!Receiver.Wired(r.ip)&&r.Online&&!r.running&&!r.busy;forget.Enabled=known&&!incoming&&!r.running&&!r.busy;
-            if(liveValue==null&&last!=Current){if(!editing)RefreshOptions();else notice.Text="手机已更新设置 · 撤销以加载，保存将覆盖手机设置";}
-            if((!known||!pair.Visible)&&wizard!=null&&!wizard.IsDisposed)wizard.Close();
-            if(Visible&&r.setup&&!shown){shown=true;OpenSetup();}if(!r.setup)shown=false;
+            mode.Text=active==""?(r.NeedsAdbPort?"请检查连接端口":"本机地址"):active;
+            pair.Enabled=!r.DesktopBlocked&&!r.running&&!r.busy;
+            if(liveValue==null&&last!=Current){
+                if(!editing)RefreshOptions();
+                else notice.Text="手机有新设置 · 撤销可加载";
+            }
+            if((!pair.Enabled||!Visible)&&wizard!=null&&!wizard.IsDisposed)wizard.Close();
         }
     }
 }
-class Setup:Form {
-    static TextBox Field(Control p,int x,int y,int width,bool secret=false){
-        var surface=App.Sheet(p,x,y,width,44,M.Surface);surface.Radius=12;
-        var field=new TextBox{Bounds=new Rectangle(12,10,width-24,24),BorderStyle=BorderStyle.None,
-            MaxLength=secret?6:5,UseSystemPasswordChar=secret,Font=new Font(App.uiFont,12),
-            BackColor=M.Surface,ForeColor=M.Text};
-        field.KeyPress+=(s,e)=>{if(!char.IsControl(e.KeyChar)&&!char.IsDigit(e.KeyChar))e.Handled=true;};
-        surface.Click+=(s,e)=>field.Focus();surface.Controls.Add(field);return field;
-    }
-    public Setup(Receiver r,Func<CastSettings> snapshot=null){
-        if(snapshot==null)snapshot=r.SavedSettings;
-        DoubleBuffered=true;
-        App.Init(this,"无线调试",466,488);StartPosition=FormStartPosition.CenterParent;
-        Controls.Add(new Mark{Bounds=new Rectangle(22,20,30,30)});
-        App.L(this,"配对设备",61,12,170,44,15,true);
-        App.L(this,r.ip,231,15,210,38).TextAlign=ContentAlignment.MiddleRight;
-        var a=App.Sheet(this,18,68,430,232,M.Hero);a.ForeColor=M.Deep;
-        App.L(a,"在手机的「无线调试」中选择「使用配对码配对设备」，保持弹窗打开。",19,10,392,61);
-        App.L(a,"六位配对码",19,75,153,23,9);App.L(a,"配对端口（可留空）",204,75,202,23,9);
-        var code=Field(a,20,103,169,true);var port=Field(a,205,103,205);
-        AcceptButton=App.B(a,"配对并投屏",20,166,390,46,()=>{
-            if(!Regex.IsMatch(code.Text,"^[0-9]{6}$")||(port.Text!=""&&!Receiver.PortOK(port.Text))){SurfaceDialog.Ask(this,"配对信息有误","请检查配对码和端口");return;}
-            lock(r)r.Pair(port.Text,code.Text,snapshot());Close();
-        },true);
-        var b=App.Sheet(this,18,314,430,130,M.Sheet);
-        App.L(b,"已经配对？",19,10,378,28,11,true);
-        App.L(b,"请填写无线调试主页 IP 后的连接端口。",19,38,392,24,9).ForeColor=M.Sub;
-        var endpoint=Field(b,20,70,169);
-        var direct=App.B(b,"直接连接",205,70,205,44,()=>{
-            if(!Receiver.PortOK(endpoint.Text)){SurfaceDialog.Ask(this,"连接信息有误","请填写连接端口");return;}
-            lock(r){r.manual=endpoint.Text;r.Cast(false,snapshot());}Close();
-        });
-        direct.BackColor=M.Hero;
-        endpoint.Enter+=(s,e)=>AcceptButton=direct;
-        var pairButton=AcceptButton;endpoint.Leave+=(s,e)=>AcceptButton=pairButton;
-        App.L(this,"仅在可信 Wi-Fi 上使用。配对端口与连接端口不同。",24,449,420,32,9).ForeColor=M.Sub;
-    }
-}
-

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Text;
+using System.Linq;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -51,7 +52,7 @@ partial class Receiver {
         }
     }
 }
-class Test {
+partial class Test {
     static PlayerDrop PlayerFrame(int kind,byte[] bytes){
         using(var ms=new MemoryStream())
         using(var writer=new BinaryWriter(ms)){
@@ -107,8 +108,13 @@ class Test {
         Application.ThreadException+=(s,e)=>{if(uiFailure==null)uiFailure=e.Exception;};
         try{ string dir=Path.Combine("build",Guid.NewGuid().ToString());
         string engine=Path.GetFullPath(@"dist\MashiroCast\engine");
+        if(args.Length==2&&args[0]=="--engine-exit"&&Environment.GetEnvironmentVariable("MC_TEST_ENGINE")=="1"){
+            ExitWithoutCleanup(args[1]);return;
+        }
         if(args.Length==0){
             DropInputTests();
+            PairingTests(dir,engine);
+            if(Environment.GetEnvironmentVariable("MC_TEST_ENGINE")=="1")LifetimeTests(dir,engine);
             var fileStart=new System.Diagnostics.ProcessStartInfo{UseShellExecute=false};
             fileStart.EnvironmentVariables["MC_FILE_ID"]="stale";
             fileStart.EnvironmentVariables["MC_FILE_PIPE"]="2";
@@ -567,7 +573,17 @@ class Test {
                     r.SavePlayback(new Playback());
                 }
                 var flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
-                var wheel=(OptionWheel)app.Controls.Find("wheel1",true)[0];
+                var more=app.Controls.Find("wheel1",true)[0];
+                Assert(!more.Visible&&app.Controls.Find("wheel4",true)[0].Visible,"home keeps only the audio choice beside the quality slider");
+                var soundSetting=app.Controls.Find("wheel4",true)[0];
+                var help=soundSetting.Parent.Controls.OfType<Label>().Single(b=>b.Text=="仅电脑播放需连接 ADB");
+                Assert(help.Visible&&help.Top>=soundSetting.Bottom&&help.Bottom<=help.Parent.Height,"computer-only ADB requirement visible before choosing audio");
+                using(var bmp=new Bitmap(app.Width,app.Height)){app.DrawToBitmap(bmp,new Rectangle(0,0,bmp.Width,bmp.Height));bmp.Save("build/home.png");}
+                var showMore=more.Parent.Parent.Controls.OfType<Button>().Single(b=>b.Text=="更多设置");
+                showMore.PerformClick();
+                using(var image=new Bitmap(app.Width,app.Height)){app.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save("build/advanced.png");}
+                Assert(more.Visible&&!soundSetting.Visible&&!help.Visible,"advanced settings expand in place");
+                var wheel=(OptionWheel)more;
                 var type=wheel.GetType();
                 int forms=Application.OpenForms.Count;
                 wheel.ScrollBy(-60);Assert(wheel.Value==2,"partial wheel delta accumulated");
@@ -600,23 +616,41 @@ class Test {
                 Assert(wheel.Live&&wheel.Moving,"active selection is tinted and animates");
                 var audioWheel=(OptionWheel)app.Controls.Find("wheel4",true)[0];
                 Assert(wheel.Value==3&&audioWheel.Value==0&&!wheel.Enabled&&app.Snapshot().Adb==session.Adb,"ADB follows live settings before timer including sound");
-                foreach(Control child in app.Controls)if(child is Pill&&child.Text=="调整下次投屏")((Pill)child).PerformClick();
+                foreach(Control child in app.Controls)if(child is Pill&&child.Text=="设置下次投屏")((Pill)child).PerformClick();
                 Assert(wheel.Enabled&&app.Snapshot().Share==editingSnapshot.Share,"edit next session without disturbing current stream");
-                foreach(Control child in app.Controls)if(child.Text.Contains("返回本次投屏"))
-                    typeof(Control).GetMethod("OnClick",flags).Invoke(child,new object[]{EventArgs.Empty});
+                foreach(Control child in app.Controls)if(child is Pill&&child.Text=="返回本次")((Pill)child).PerformClick();
                 Assert(!wheel.Enabled&&wheel.Value==3,"live panel can be reopened");
                 r.route="系统共享";r.ShowShareForTest();Application.DoEvents();
                 Assert(wheel.Value==0&&((OptionWheel)app.Controls.Find("wheel8",true)[0]).Value==3,"share fallback reflects initiator split and FPS");
                 r.Stop();Application.DoEvents();
                 Assert(wheel.Enabled&&app.Snapshot().Share==editingSnapshot.Share&&r.config==originalShare&&r.adbConfig==originalAdb,"disconnect preserves unsaved draft and saved profiles");
-                foreach(var key in new[]{"ADB","系统共享"}){
+                foreach(var key in new[]{"ADB","自动"}){
                     foreach(Control child in app.Controls)if(child is Pill&&child.Text==key)((Pill)child).PerformClick();
                     Application.DoEvents();
-                    Assert(app.Controls.Find("wheel8",true)[0].Visible==(key=="系统共享"),"partition availability on "+key);
+                    Assert(app.Controls.Find("wheel8",true)[0].Visible==(key=="自动"),"partition availability on "+key);
                 }
                 Assert(app.Snapshot().Share==editingSnapshot.Share,"switching profiles keeps wheel drafts");
-                foreach(Control child in app.Controls)if(child is Pill&&child.Text=="撤销")((Pill)child).PerformClick();
-                Assert(app.Snapshot().Share==r.config,"undo restores all six inline selections");
+                foreach(Control child in app.Controls)if(child is Pill&&child.Text=="撤销更改")((Pill)child).PerformClick();
+                Assert(app.Snapshot().Share==r.config,"undo restores all inline selections");
+                var original=r.SavedSettings();
+                var commit=app.Controls.OfType<Pill>().Single(b=>b.Text=="已保存");
+                foreach(string ev in new[]{"OnMouseDown","OnMouseUp"})
+                    type.GetMethod(ev,flags).Invoke(wheel,new object[]{new MouseEventArgs(MouseButtons.Left,1,wheel.Width-12,20,0)});
+                Assert(wheel.Value==4&&app.Snapshot().Share.Split(',')[1]=="120","clicking a frame rate edits the shared-screen profile");
+                app.Controls.OfType<Pill>().Single(b=>b.Text=="ADB").PerformClick();
+                wheel.ScrollBy(120);
+                var both=app.Snapshot();
+                Assert(commit.Enabled&&commit.Text=="保存设置"&&both.Adb!=original.Adb&&both.Share!=original.Share,"two edited profiles pending one explicit save");
+                commit.PerformClick();
+                Assert(r.config==both.Share&&r.adbConfig==both.Adb&&!commit.Enabled,"one save commits both profiles");
+                r.busy=true;r.sessionSettings=session;r.route="USB ADB";r.NotifySession();Application.DoEvents();
+                commit.PerformClick();wheel.ScrollBy(-120);
+                var nextCast=app.Snapshot();commit.PerformClick();
+                Assert(r.adbConfig==nextCast.Adb&&r.adbConfig!=both.Adb&&r.sessionSettings==session&&r.SessionProfile(true)==session.Adb,"saving next settings leaves active stream untouched");
+                r.Stop();Application.DoEvents();
+                Assert(wheel.Enabled&&commit.Text=="已保存"&&!app.Controls.OfType<Pill>().Any(b=>b.Visible&&b.Text=="返回本次"),"ending a session exits next-session editing");
+                r.StoreDrafts(original);r.NotifySession();Application.DoEvents();
+                app.Controls.OfType<Pill>().Single(b=>b.Text=="自动").PerformClick();
                 for(int i=0;i<24;i++){
                     using(var pop=new SurfaceDialog("测试",328,226)){
                         pop.StartPosition=FormStartPosition.Manual;pop.Location=new Point(-10000,-10000);

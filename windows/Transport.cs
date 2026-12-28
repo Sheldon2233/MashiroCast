@@ -134,6 +134,7 @@ partial class Receiver {
             if(quit)return;
             if(power)suspended=blocked;else desktopLocked=blocked;
             if(DesktopBlocked){
+                CancelPairing();
                 if(running||busy||sessionSettings!=null)Stop();
                 status="电脑已锁定或休眠";
             }else if(status=="电脑已锁定或休眠"){

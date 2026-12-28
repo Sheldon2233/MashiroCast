@@ -8,7 +8,7 @@ Get-ChildItem android/res/font/rounded.ttf,android/res/raw/*_license.txt | ForEa
         Copy-Item -LiteralPath $_.FullName -Destination $target -Force
     }
 }
-& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:exe /main:Test /define:ISOLATED_TEST /codepage:65001 /out:build\test.exe windows\Core.cs windows\FileTransfer.cs windows\FilePanel.cs windows\PhoneDrag.cs windows\Transport.cs windows\ProjectionReceiver.cs windows\App.cs windows\Material.cs windows\AudioSync.cs tests\Test.cs
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /win32icon:windows\Cast.ico /target:exe /main:Test /define:ISOLATED_TEST /codepage:65001 /out:build\test.exe windows\Core.cs windows\EngineProcesses.cs windows\WirelessAdb.cs windows\PairWindow.cs windows\FileTransfer.cs windows\FilePanel.cs windows\PhoneDrag.cs windows\Transport.cs windows\ProjectionReceiver.cs windows\App.cs windows\Material.cs windows\AudioSync.cs tests\Test.cs tests\Pairing.cs tests\Lifetime.cs
 if($LASTEXITCODE){throw 'Compilation failed'}
 & ./build/test.exe
 if($LASTEXITCODE){throw 'Tests failed'}

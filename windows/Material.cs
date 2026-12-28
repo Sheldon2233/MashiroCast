@@ -96,7 +96,13 @@ static class M {
             using(var outline=new GraphicsPath())
             using(var brush=new SolidBrush(color)){
                 outline.AddString(value,font.FontFamily,(int)font.Style,pixels,bounds,format);
-                g.FillPath(brush,outline);
+                if(outline.PointCount==0){g.SmoothingMode=old;return;}
+                // Center the visible glyphs, including CJK labels and tab captions.
+                var ink=outline.GetBounds();
+                float dx=(flags&TextFormatFlags.HorizontalCenter)!=0?bounds.Left+(bounds.Width-ink.Width)/2f-ink.Left:0;
+                float dy=bounds.Top+(bounds.Height-ink.Height)/2f-ink.Top;
+                var state=g.Save();g.TranslateTransform(dx,dy);
+                g.FillPath(brush,outline);g.Restore(state);
             }
             g.SmoothingMode=old;
         }
@@ -166,7 +172,7 @@ class Pill:Button {
         started=Environment.TickCount;fade.Start();
     }
     protected override void Dispose(bool d){if(d)fade.Dispose();base.Dispose(d);}
-    public bool Selected;public int Segment;
+    public bool Selected,ScanIcon;public int Segment;
     public Pill(){
         fade.Tick+=(s,e)=>{
             float t=Math.Min(1,Math.Max(0,(Environment.TickCount-started)/(down?85f:180f)));
@@ -199,13 +205,29 @@ class Pill:Button {
             g.Restore(state);
             if(Selected){
                 using(var pen=new Pen(fg,1.8f*s)){
-                    float x=Width/2-g.MeasureString(Text,Font).Width/2-14*s,y=Height/2f;
+                    float x=(Width-g.MeasureString(Text,Font,PointF.Empty,StringFormat.GenericTypographic).Width-20*s)/2,y=Height/2f;
                     pen.StartCap=pen.EndCap=LineCap.Round;
                     g.DrawLines(pen,new[]{new PointF(x,y),new PointF(x+4*s,y+4*s),new PointF(x+12*s,y-4*s)});
                 }
             }
         }else M.Fill(g,bg,0,0,Width,Height,Height/2f);
-        var bounds=ClientRectangle;if(Selected)bounds.Offset((int)(8*s),0);
+        var bounds=ClientRectangle;if(Selected)bounds.Offset((int)(10*s),0);
+        if(ScanIcon){
+            float left=(Width-g.MeasureString(Text,Font,PointF.Empty,StringFormat.GenericTypographic).Width-28*s)/2f;
+            float x=Math.Max(7*s,left),y=Height/2f-9*s;
+            using(var pen=new Pen(fg,1.8f*s)){
+                pen.StartCap=pen.EndCap=LineCap.Round;
+                foreach(float dx in new[]{0f,18f})foreach(float dy in new[]{0f,18f}){
+                    float ax=x+dx*s,ay=y+dy*s;
+                    g.DrawLine(pen,ax,ay,ax+(dx==0?4:-4)*s,ay);
+                    g.DrawLine(pen,ax,ay,ax,ay+(dy==0?4:-4)*s);
+                }
+            }
+            using(var brush=new SolidBrush(fg)){
+                for(int i=0;i<4;i++)g.FillRectangle(brush,x+(4+i%2*6)*s,y+(4+i/2*6)*s,4*s,4*s);
+            }
+            bounds.Offset((int)(14*s),0);
+        }
         M.Draw(g,Text,Font,bounds,fg,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
         if(Focused&&ShowFocusCues)using(var p=new Pen(fg,1.4f*s))using(var path=M.Round(new RectangleF(3,3,Width-6,Height-6),Height/2))g.DrawPath(p,path);
     }
@@ -281,16 +303,19 @@ class QualityBar:Control {
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(BackColor);
         float s=Height/62f,x=Width*.085f,step=Width*.83f/4,y=Height*.69f;
         float thumb=x+pos*step;
-        if(thumb+6*s<x+4*step)M.Fill(g,Color.FromArgb(208,188,255),thumb+6*s,y-8*s,x+4*step-thumb+2*s,16*s,8*s);
-        if(thumb-6*s>x)M.Fill(g,(Live?M.Live:M.Accent),x-8*s,y-8*s,thumb-x+2*s,16*s,8*s);
+        Color accent=Live?M.Live:M.Accent;
+        M.Fill(g,Live?Color.FromArgb(188,223,215):Color.FromArgb(208,188,255),x-3*s,y-3*s,step*4+6*s,6*s,3*s);
+        if(thumb>x)M.Fill(g,accent,x-3*s,y-3*s,thumb-x+3*s,6*s,3*s);
         for(int i=0;i<5;i++){
             float center=x+step*i;
-            if(Math.Abs(center-thumb)>6*s)using(var b=new SolidBrush(i<pos?M.Hero:(Live?M.Live:M.Accent)))g.FillEllipse(b,center-1.8f*s,y-1.8f*s,3.6f*s,3.6f*s);
+            if(Math.Abs(center-thumb)>8*s)using(var b=new SolidBrush(i<pos?accent:Live?Color.FromArgb(151,194,185):Color.FromArgb(182,157,219)))
+                g.FillEllipse(b,center-5*s,y-5*s,10*s,10*s);
             var area=new Rectangle((int)(center-step/2),0,(int)step,(int)(Height*.36));
             M.Draw(g,labels[i],Font,area,i==index?(Live?M.Live:M.Accent):M.Sub,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
         }
-        float w=Capture?1:2;
-        M.Fill(g,(Live?M.Live:M.Accent),thumb-w*s,y-18*s,2*w*s,36*s,w*s);
+        float w=Capture?11:9;
+        M.Fill(g,Live?M.LiveBand:M.Hero,thumb-(w+5)*s,y-(w+5)*s,2*(w+5)*s,2*(w+5)*s,(w+5)*s);
+        M.Fill(g,accent,thumb-w*s,y-w*s,2*w*s,2*w*s,w*s);
         if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(g,ClientRectangle);
     }
 }
@@ -309,7 +334,29 @@ sealed class OptionWheel:Control {
     public bool Live;
     public int Value {get{return target;}}
     internal bool Moving {get{return motion.Enabled;}}
-    float Pitch {get{return Height*.27f;}}
+    // The home screen and advanced choices are one-tap segments. The audio
+    // calibration dialog retains its fine-grained wheel.
+    public bool Segments;
+    float CaptionWidth {get{return Width*.176f;}}
+    void PaintChoices(Graphics g){
+        float s=Width/476f,left=CaptionWidth,span=(Width-left)/items.Length;
+        var flags=TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix;
+        using(var ink=new Font(Font.FontFamily,15.8f*s,FontStyle.Bold,GraphicsUnit.Pixel))
+            M.Draw(g,caption,ink,new Rectangle(4,0,(int)left-4,Height),M.Sub,flags);
+        M.Fill(g,Color.FromArgb(254,251,255),left,0,Width-left,Height,Height/2f);
+        float spot=Math.Max(0,Math.Min(items.Length-1,position));
+        if(Math.Abs(position-target)>items.Length/2f)spot=target;
+        M.Fill(g,Live?M.LiveBand:M.Hero,left+span*spot,0,span,Height,Height/2f);
+        for(int i=0;i<items.Length;i++){
+            var box=new Rectangle((int)(left+span*i),0,(int)span,Height);
+            bool selected=i==target;
+            using(var ink=new Font(Font.FontFamily,(items.Length>3?14.8f:16)*s,selected?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+                M.Draw(g,items[i],ink,box,selected?(Live?M.Live:M.Deep):M.Sub,flags|TextFormatFlags.HorizontalCenter);
+        }
+        if(Focused&&ShowFocusCues)using(var pen=new Pen(M.Accent,1.5f*s))
+            using(var outline=M.Round(new RectangleF(left+target*span+2,2,span-4,Height-4),Height/2f))g.DrawPath(pen,outline);
+    }
+    float Pitch {get{return Segments?Width*.061f:Height*.27f;}}
     float Center {get{return Height*.596f;}}
     public OptionWheel(string name,string[] labels,Action<int> onChange,bool cyclic){
         loop=cyclic;
@@ -343,9 +390,9 @@ sealed class OptionWheel:Control {
         if(origin!=target)motion.Start();else {motion.Stop();Invalidate();}
         if(notify)changed(target);
     }
-    protected override bool IsInputKey(Keys k){return k==Keys.Up||k==Keys.Down||k==Keys.Home||k==Keys.End||base.IsInputKey(k);}
+    protected override bool IsInputKey(Keys k){return k==Keys.Up||k==Keys.Down||k==Keys.Home||k==Keys.End||Segments&&(k==Keys.Left||k==Keys.Right)||base.IsInputKey(k);}
     protected override void OnKeyDown(KeyEventArgs e){
-        if(e.KeyCode==Keys.Up)Set(target-1);else if(e.KeyCode==Keys.Down)Set(target+1);
+        if(e.KeyCode==Keys.Up||e.KeyCode==Keys.Left)Set(target-1);else if(e.KeyCode==Keys.Down||e.KeyCode==Keys.Right)Set(target+1);
         else if(e.KeyCode==Keys.Home)Set(0);else if(e.KeyCode==Keys.End)Set(items.Length-1);else {base.OnKeyDown(e);return;}
         e.Handled=true;
     }
@@ -384,10 +431,13 @@ sealed class OptionWheel:Control {
             int n=(int)Math.Round(downPosition+delta/Pitch);
             if(n==target&&Math.Abs(delta)>Pitch*.3f)n+=Math.Sign(delta);
             Set(n);
+        }else if(Segments){
+            if(e.X>=CaptionWidth&&e.X<Width&&e.Y>=0&&e.Y<Height)Set((int)((e.X-CaptionWidth)*items.Length/(Width-CaptionWidth)));
         }else Set(target+(e.Y<Center-Pitch*.5f?-1:e.Y>Center+Pitch*.5f?1:0));
     }
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+        if(Segments){PaintChoices(g);return;}
         float h=Pitch,y=Center,s=Height/100f;
         var flags=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
         using(var font=new Font(Font.FontFamily,14*s,FontStyle.Bold,GraphicsUnit.Pixel))
